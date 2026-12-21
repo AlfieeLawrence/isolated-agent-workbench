@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+target/
+.toolchain-bootstrap/
+.DS_Store
+Thumbs.db
+*.tmp
+.workbench-approvals.json

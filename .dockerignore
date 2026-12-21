@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.toolchain-bootstrap/
+target/
+node_modules/
+.git/
+output/
+outputs/
+tmp/
