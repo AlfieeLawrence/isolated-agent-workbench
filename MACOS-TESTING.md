@@ -1,27 +1,26 @@
-# macOS deployed testing
+# macOS testing
 
-These steps test the read-only MCP tools from the Auggie CLI on macOS with Docker Desktop. They use the branch `cursor/phase2-readonly-mcp-tools-7b5f`, which adds `desktop_status`, `desktop_observe`, `project_create`, and `project_status` to the existing `workbench_status` and `workbench_capabilities`.
+These steps start the guest desktop and localhost viewer on macOS with Docker Desktop, then connect any local stdio MCP client.
 
-This is a test of the read-only surface only. `desktop_observe` reports that nothing is available because no guest desktop exists yet. Projects created with `project_create` are kept in memory and disappear when the MCP server stops. Write, desktop-input, and host-file tools are not enabled. Docker container mode shares the host kernel and is not a VM boundary.
+Docker container mode shares the host kernel. It is a development boundary, not a VM boundary.
 
 ## Requirements
 
 - Docker Desktop, running. Check with `docker compose version`.
-- Git, with access to this repository.
+- Rust 1.88 or later, and the Xcode Command Line Tools, to build the host viewer.
+- Git.
 
 ## 1. Get the branch
-
-Clone the repository if it is not on the Mac yet, then check out the branch:
 
 ```sh
 git clone https://github.com/AlfieeLawrence/isolated-agent-workbench.git
 cd isolated-agent-workbench
-git checkout cursor/phase2-readonly-mcp-tools-7b5f
+git checkout cursor/phase1-guest-desktop-viewer-e3f2
 ```
 
 If you already have a copy, run `git fetch origin` before the checkout.
 
-## 2. Create the token file
+## 2. Create the token file and guest box
 
 Only if there is no `.env` file yet:
 
@@ -29,46 +28,36 @@ Only if there is no `.env` file yet:
 sh ./scripts/setup.sh
 ```
 
-The script creates an ignored `.env` file with a random token and does not print it. If `.env` already exists, leave it alone. Never commit or print it.
+The script creates an ignored `.env` file with a random token and does not print it. It also creates `guest-box/workspace`. Never commit or print the token or the viewer URL file.
 
 ## 3. Build the image
 
 ```sh
-docker compose build workbench
+docker compose build workbench-session
 ```
 
-## 4. Add the server to Auggie
+## 4. Start the viewer
 
-Add this to the Auggie MCP settings. Replace `/absolute/path/to/isolated-agent-workbench` with the folder's real path; run `pwd` in the folder to see it.
-
-```json
-{
-  "mcpServers": {
-    "isolated-agent-workbench": {
-      "command": "docker",
-      "args": [
-        "compose",
-        "--project-directory", "/absolute/path/to/isolated-agent-workbench",
-        "--env-file", "/absolute/path/to/isolated-agent-workbench/.env",
-        "run", "--rm", "--no-deps", "-T", "workbench"
-      ]
-    }
-  }
-}
+```sh
+sh ./scripts/start-viewer.sh
 ```
 
-## 5. Reload and check
+The viewer binds only to `127.0.0.1`. It writes the localhost URL to the ignored file `.workbench-viewer-url` and does not print the token. Open the URL from that file in the browser.
 
-Reload the MCP servers in Auggie, then ask it to:
+URL format: `http://127.0.0.1:43173/?token=<per-run-secret>`
 
-- call `workbench_status` and check that `host_access` is `none`;
-- call `workbench_capabilities` and check that only the six read-only tools are enabled;
-- call `desktop_status` and keep the `session_id` it returns;
-- call `desktop_observe` with that `session_id` and check that `available` is false and `frame` is null;
-- call `project_create` with that `session_id` and the `project_name` `demo-site`;
-- call `project_status` with the `workspace_id` that comes back;
-- call `project_create` with a path such as `/Users/alfie/site` and check that it is rejected.
+The page shows the guest desktop, recent MCP tool calls, session and project status, and capability state. Click the desktop image, then type or scroll. That input goes only to the guest. Use **Stop guest session** to end the guest independently of the AI client.
 
-On a managed work Mac, managed Augment settings can block MCP servers you add yourself. If the server does not appear after the reload, that is the likely cause.
+## 5. Put files in the guest box
 
-See [Prototype setup](docs/prototype-setup.md) for the Windows steps and other clients.
+Copy test files into `guest-box/` on the host. The guest sees them at `/home/guest/box`. Copy results back out of `guest-box/` when you want them. See [Guest box](docs/guest-box.md).
+
+Guest network access stays off unless you set `WORKBENCH_GUEST_ALLOW_NETWORK=1` before starting the viewer.
+
+## 6. Connect an MCP client
+
+Start the viewer first so the guest session is running. Then add the same stdio command to the client you use. See [Prototype setup](docs/prototype-setup.md) for Auggie, Cursor, and GitHub Copilot in VS Code.
+
+Ask the client to call `workbench_status`, `desktop_status`, and `project_create`. The viewer should show those tool calls. MCP write and desktop-action tools stay disabled.
+
+On a managed work Mac, managed client settings can block MCP servers you add yourself. If the server does not appear after a reload, that is the likely cause.

@@ -2,7 +2,11 @@
 
 ## Threat model
 
-Protect host files, credentials, browser state, corporate data, the user's active desktop, and external accounts from a compromised model, malicious page, hostile file, buggy tool, or compromised dependency. Treat every screenshot, prompt, retrieved page, code file, model response, and tool result as untrusted input.
+The main goal is that an AI client working through the workbench cannot access the user's machine. The guest the client controls can work only in its own desktop, its own browser profile, and the guest box. It must not read the user's home folder, browser profiles, keychains, credentials, or live project files, and it must not edit those live files.
+
+This feature does not try to restrict Auggie, Cursor, GitHub Copilot, or any other client globally. Those clients keep their normal access outside the workbench. The guarantee is limited to the machine the client controls through the workbench.
+
+The design also treats screenshots, prompts, retrieved pages, code files, model responses, and tool results as untrusted input. Containing arbitrary untrusted installers is a later, stronger VM goal. Docker remains a development boundary, not a VM boundary.
 
 ## Boundary design
 
@@ -10,7 +14,8 @@ Protect host files, credentials, browser state, corporate data, the user's activ
 
 - No host screen capture, mouse/keyboard injection, accessibility API, microphone, or webcam in the first design.
 - No bind mount of home, Desktop, Downloads, browser profiles, keychains, SSH agent, Docker socket, VM manager socket, or host IPC.
-- Create one explicitly named import/export folder only if needed; mount it to a guest path as read-only input or write-only export where the host supports those controls.
+- The only host folder mounted into the guest is the dedicated guest box at host `guest-box/`, which the guest sees as `/home/guest/box`. The user copies files into and out of that folder deliberately. The guest never receives a path into the rest of the host.
+- Inside the guest box and `/home/guest/box/workspace`, the guest may read, write, create, and delete freely.
 - Provide a host-side emergency stop that terminates the session/VM independently of the model and MCP server.
 - A task may request selected host files through a host file broker or manual upload. The user approves exact items, scope (read or read/write), purpose, and task duration. The guest receives a staged copy/capability, not the host's path namespace.
 - For write-back, default to export into a staging area with a file list and diff. Replace a host file only after an explicit user approval naming the exact target. Revoke the capability at task end.
@@ -66,4 +71,4 @@ The host file broker should issue a capability containing only an opaque file/fo
 
 Container or VM isolation does not prove no data leaves the machine. Provider calls, allowed websites, package downloads, and user exports are intentional egress routes. Stronger VM isolation reduces host exposure but does not remove provider, supply-chain, or human approval risks. A security review and independent red-team testing are required before use with company data.
 
-The checked-in Rust Docker prototype is even narrower: it is an authenticated status service plus read-only MCP observation and in-memory project records, with no desktop, build toolchain, or host file broker. The MCP process and status service run in one `network_mode: none` container and communicate over container loopback; there is no host port or host mount. Its base images are pinned by digest, but the image build downloads locked crates from crates.io unless cached. Runtime network isolation does not constrain image-build downloads. It is not release-hardened and must not be treated as a strict company-ready isolation boundary until build egress is approved, the dependency source is reviewed, and the complete verification plan passes.
+The checked-in Rust Docker prototype now includes a guest desktop, a host viewer on `127.0.0.1`, human viewer input, and the guest box. The guest session still uses `network_mode: none` by default, publishes no ports, and mounts no host folder except `guest-box/`. Guest network access stays off until the user explicitly sets `WORKBENCH_GUEST_ALLOW_NETWORK=1`. MCP write and desktop-action tools remain disabled. The host viewer reaches the guest through host-initiated `docker exec`, not through a published guest port. Base images are pinned by digest, but the image build downloads locked crates and Debian packages unless cached. Runtime network isolation does not constrain image-build downloads. It is not release-hardened and must not be treated as a strict company-ready isolation boundary until build egress is approved, the dependency source is reviewed, and the complete verification plan passes.

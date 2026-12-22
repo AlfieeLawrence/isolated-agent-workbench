@@ -12,4 +12,6 @@ $Generator.GetBytes($Bytes)
 $Generator.Dispose()
 $Token = [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 [System.IO.File]::WriteAllText($EnvPath, "WORKBENCH_GUEST_TOKEN=$Token`n", [System.Text.UTF8Encoding]::new($false))
+New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot 'guest-box\workspace') | Out-Null
 Write-Output 'Created ignored .env with a random guest token. The token was not printed.'
+Write-Output 'Guest box folder: guest-box\  Guest path: /home/guest/box'

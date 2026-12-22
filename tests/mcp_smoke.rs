@@ -65,6 +65,7 @@ async fn stdio_mcp_reports_only_read_only_guest_status() {
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
         .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
         .env("WORKBENCH_GUEST_PORT", port.to_string())
+        .env("WORKBENCH_DESKTOP_MODE", "synthetic")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -237,12 +238,12 @@ async fn stdio_mcp_rejects_redirects_and_unsafe_status_documents() {
         let body = r#"{
             "schema_version": 1,
             "guest_id": "workbench-readonly-guest",
-            "phase": "foundation",
-            "desktop": { "available": false, "provider": "not-installed" },
+            "phase": "guest-desktop",
+            "desktop": { "available": true, "provider": "synthetic-framebuffer" },
             "project_workbench": { "available": false },
             "host_access": "read-write",
             "network_egress": "no-provider-or-target-network-tools",
-            "enabled_operations": ["status"]
+            "enabled_operations": ["status", "observe"]
         }"#;
         (StatusCode::OK, body).into_response()
     })
@@ -283,6 +284,7 @@ async fn start_mcp_with_guest() -> (
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
         .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
         .env("WORKBENCH_GUEST_PORT", port.to_string())
+        .env("WORKBENCH_DESKTOP_MODE", "synthetic")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -319,7 +321,7 @@ async fn stdio_mcp_exposes_phase2_read_only_tools_with_session_and_workspace_ids
     );
     assert_eq!(
         capabilities_json["desktop_observe_mode"],
-        "fail-closed-no-guest-display"
+        "guest-display-metadata-only"
     );
 
     let desktop = client
@@ -331,7 +333,7 @@ async fn stdio_mcp_exposes_phase2_read_only_tools_with_session_and_workspace_ids
     let desktop_json = parse_tool_json(&desktop.content);
     let session_id = desktop_json["session_id"].as_str().unwrap().to_owned();
     assert!(session_id.starts_with("sess-"));
-    assert_eq!(desktop_json["desktop"]["available"], false);
+    assert_eq!(desktop_json["desktop"]["available"], true);
     assert_eq!(desktop_json["desktop"]["host_display_access"], false);
     assert_eq!(desktop_json["permissions"]["input"], "disabled");
     assert_eq!(desktop_json["guest"]["host_access"], "none");
@@ -355,7 +357,7 @@ async fn stdio_mcp_exposes_phase2_read_only_tools_with_session_and_workspace_ids
         .unwrap();
     assert_eq!(observe.is_error, Some(false));
     let observe_json = parse_tool_json(&observe.content);
-    assert_eq!(observe_json["available"], false);
+    assert_eq!(observe_json["available"], true);
     assert!(observe_json["frame"].is_null());
     assert!(
         observe_json["reason"]
@@ -363,10 +365,7 @@ async fn stdio_mcp_exposes_phase2_read_only_tools_with_session_and_workspace_ids
             .unwrap()
             .contains("host screen capture is forbidden")
     );
-    assert_eq!(
-        observe_json["audit"]["result_classification"],
-        "unavailable"
-    );
+    assert_eq!(observe_json["audit"]["result_classification"], "ok");
     let observe_text = first_text_block(&observe.content);
     assert!(!observe_text.contains("iVBOR"));
     assert!(!observe_text.contains(TOKEN));

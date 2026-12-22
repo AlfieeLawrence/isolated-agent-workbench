@@ -1,46 +1,78 @@
-# Read-only prototype setup
+# Guest desktop and viewer setup
 
-This prototype exposes six read-only MCP tools: `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status`. It does not control a desktop or access host files. `desktop_observe` reports that no guest display is attached. `project_create` keeps records in memory for the life of the MCP process.
+This prototype exposes six read-only MCP tools: `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status`. The AI client can observe status. It cannot drive the guest desktop. You can click, type, and scroll in the localhost viewer. Guest files live in `guest-box/`.
+
+The workbench is not tied to one AI client. Any client that can launch a local stdio MCP server uses the same guest, viewer, and guest box.
 
 ## Prerequisites
 
 - Rust 1.88 or later, installed through the official Rust toolchain
 - Docker Desktop or Docker Engine with Compose v2
-- Augment CLI, Cursor, or the supported OpenAI Secure MCP Tunnel client
+- An MCP client that can start a local stdio server, such as Auggie, Cursor, or GitHub Copilot in VS Code
 
-Windows builds also need the Visual Studio Build Tools **Desktop development with C++** workload and the Windows SDK. VS Code or VS Code Insiders alone does not provide the MSVC linker. Use a Visual Studio Developer PowerShell after installation if a normal terminal cannot find `link.exe`. macOS builds need the Xcode Command Line Tools.
+Windows builds also need the Visual Studio Build Tools **Desktop development with C++** workload and the Windows SDK. macOS builds need the Xcode Command Line Tools.
 
-The MCP server and guest service are Rust binaries. The image build downloads locked crates from crates.io unless the Cargo cache is already populated; runtime network isolation does not restrict build-time downloads. Both base images are pinned by digest. Before using a trusted or company workload, review build egress with the administrator, vendor or mirror dependencies if required, review the image and dependency inventory, refresh the pinned images on a planned schedule, and complete the security checks in `test-plan.md`.
+The image build downloads locked crates from crates.io unless the Cargo cache is already populated, and Debian packages for the guest desktop. Runtime guest network isolation does not restrict build-time downloads. Base images are pinned by digest.
 
 ## Start on Windows
 
-From PowerShell in this folder:
-
 ```powershell
 .\scripts\setup.ps1
-docker compose build workbench
-cargo build --locked --release --bins
+docker compose build workbench-session
 cargo test --locked
+.\scripts\start-viewer.ps1
 ```
+
+Open the URL stored in `.workbench-viewer-url`. The token is not printed.
 
 ## Start on macOS
 
-From a shell in this folder:
-
 ```sh
 sh ./scripts/setup.sh
-docker compose build workbench
-cargo build --locked --release --bins
+docker compose build workbench-session
 cargo test --locked
+sh ./scripts/start-viewer.sh
 ```
 
-The setup script creates an ignored `.env` file with a random 48-byte token and never prints it. Compose starts an MCP stdio container with `network_mode: none`, no published port, and no host mounts. The MCP process starts the guest-status child inside that same container; the two processes communicate over container loopback. The container has no external network. Compose is launched on demand by the MCP client and removed when the client exits.
+Open the URL stored in `.workbench-viewer-url`. The token is not printed.
 
-`cargo test --locked` includes smoke tests that start a temporary loopback guest service and MCP process, check the stdio handshake and the six read-only tool calls, verify unauthenticated guest requests are rejected, reject unknown fields, stale IDs, and host-path project names, and verify the MCP process can start its own guest child. It does not test Docker kernel isolation, a desktop, a VM, or the three named clients.
+URL format: `http://127.0.0.1:43173/?token=<per-run-secret>`
 
-## Connect Augment CLI
+## How the viewer reaches the guest
 
-Add the server in Augment’s MCP settings or in its `mcpServers` settings object. The client launches the Compose service as a stdio process. On Windows:
+The guest session container keeps `network_mode: none`, no published ports, and no Docker socket. The only host folder mounted into the guest is `guest-box/`, which the guest sees as `/home/guest/box`.
+
+The host viewer binds to `127.0.0.1` and pulls frames and activity by running a fixed `docker exec` of `guest-agent dump-observe` inside that container. Human input is sent the same way with `guest-agent forward-input`. The guest never gets a network path to the host viewer, and the viewer never talks to the host display.
+
+This keeps the guest isolated from the host network. The trade-off is pull-based refresh instead of a published guest port or a shared display socket.
+
+## Guest box
+
+Put test files in `guest-box/`. Retrieve results from the same folder. See [Guest box](guest-box.md).
+
+Guest network access is off by default. Enable it only if you want the guest to download, by setting `WORKBENCH_GUEST_ALLOW_NETWORK=1` before starting the viewer.
+
+## Shared MCP command
+
+Start the viewer first. Then point every local stdio client at the running guest session:
+
+```json
+{
+  "command": "docker",
+  "args": [
+    "exec",
+    "-i",
+    "isolated-workbench-guest",
+    "/usr/local/bin/workbench-mcp"
+  ]
+}
+```
+
+That command is the same for every client. The workbench does not change isolation, tools, or the guest box based on which client connected.
+
+## Connect Auggie
+
+Add the server in Auggie MCP settings:
 
 ```json
 {
@@ -48,21 +80,21 @@ Add the server in Augment’s MCP settings or in its `mcpServers` settings objec
     "isolated-agent-workbench": {
       "command": "docker",
       "args": [
-        "compose",
-        "--project-directory", "C:/path/to/isolated-agent-workbench",
-        "--env-file", "C:/path/to/isolated-agent-workbench/.env",
-        "run", "--rm", "--no-deps", "-T", "workbench"
+        "exec",
+        "-i",
+        "isolated-workbench-guest",
+        "/usr/local/bin/workbench-mcp"
       ]
     }
   }
 }
 ```
 
-Restart or reload MCP servers, then ask Auggie to call `workbench_status`. Managed Augment settings can block user-added servers.
+Reload MCP servers, then call `workbench_status`. Managed Auggie settings can block user-added servers.
 
 ## Connect Cursor
 
-Add this server in Cursor’s MCP settings, or merge it into `~/.cursor/mcp.json` (`%USERPROFILE%\\.cursor\\mcp.json` on Windows). On Windows:
+Add this server in Cursor MCP settings, or merge it into `~/.cursor/mcp.json` (`%USERPROFILE%\.cursor\mcp.json` on Windows):
 
 ```json
 {
@@ -71,34 +103,53 @@ Add this server in Cursor’s MCP settings, or merge it into `~/.cursor/mcp.json
       "type": "stdio",
       "command": "docker",
       "args": [
-        "compose",
-        "--project-directory", "C:/path/to/isolated-agent-workbench",
-        "--env-file", "C:/path/to/isolated-agent-workbench/.env",
-        "run", "--rm", "--no-deps", "-T", "workbench"
+        "exec",
+        "-i",
+        "isolated-workbench-guest",
+        "/usr/local/bin/workbench-mcp"
       ]
     }
   }
 }
 ```
 
-Keep the path absolute and restart the client after editing the file. Organization MCP allowlists may need to approve the command.
+## Connect GitHub Copilot in VS Code
 
-## Connect ChatGPT
+Create or edit `.vscode/mcp.json` in the workspace, or add the server in the VS Code MCP user configuration:
 
-ChatGPT cannot directly connect to a local MCP process. OpenAI documents an outbound Secure MCP Tunnel that can forward a local stdio server without opening an inbound port. Create or select a tunnel under an approved Platform organization, associate the intended ChatGPT workspace, then configure `tunnel-client` with this MCP command:
+```json
+{
+  "servers": {
+    "isolated-agent-workbench": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "exec",
+        "-i",
+        "isolated-workbench-guest",
+        "/usr/local/bin/workbench-mcp"
+      ]
+    }
+  }
+}
+```
 
-Use the same `docker compose ... run --rm --no-deps -T workbench` command shown above as the local stdio command. Pass absolute project and `.env` paths in the tunnel client configuration; paths with spaces remain separate JSON arguments.
+Start the server from the VS Code MCP view, then use Copilot Chat with that server enabled. Organization policy can block MCP servers.
 
-Keep `tunnel-client` running while connecting the custom MCP server in ChatGPT using the tunnel. Tunnel roles, organization/workspace policy, and ChatGPT app policy must allow it. Do not create a public endpoint or unapproved tunnel as a workaround.
+## Clients that cannot use a local stdio MCP server
+
+- **ChatGPT web** cannot directly connect to a local MCP process. It needs an approved remote HTTPS MCP endpoint or the OpenAI Secure MCP Tunnel. Do not open a public port or an unapproved tunnel as a workaround.
+- Any other client that only supports remote HTTP MCP, and cannot launch a local stdio command, cannot use this prototype as-is.
+
+This repository never modifies global client configuration automatically.
 
 ## Inspect the tools
 
-- `workbench_status` reports only guest prototype status.
-- `workbench_capabilities` reports the enabled and disabled scope.
-- `desktop_status` returns the current opaque `session_id`, guest status, and permission state. Call it with `{}` or `{ "session_id": "<id>" }`.
-- `desktop_observe` requires `{ "session_id": "<id>" }` and returns `available: false` with no frame while no guest display is attached.
+- `workbench_status` reports guest status, including that host access is none.
+- `workbench_capabilities` reports the six enabled read-only tools and the disabled write/action tools.
+- `desktop_status` returns the current opaque `session_id` and reports that MCP desktop input is disabled.
+- `desktop_observe` requires `{ "session_id": "<id>" }` and returns guest-display metadata. Pixel frames stay on the host viewer.
 - `project_create` requires `{ "session_id": "<id>", "project_name": "demo-site" }` and returns an opaque `workspace_id`. Host paths and URLs are rejected.
 - `project_status` requires `{ "session_id": "<id>", "workspace_id": "<id>" }`.
-- A missing container or token produces an error result; it does not enable a fallback action.
 
-Global Augment, Cursor, and ChatGPT client configurations are never modified automatically by this repository. This remains a read-only MCP prototype: the `provider`, `approval`, `approval_store`, `desktop`, `craft`, `broker`, and `control` Rust policy/core modules plus the host-only `workbench-approve` CLI (intentionally excluded from the guest container image) are implemented and verified with local synthetic tests, while real VM hypervisor adapters, a Linux guest desktop adapter, an interactive host approval UI, and live MCP action tools remain unbuilt and disabled. On Windows hosts without native Rust/MSVC Build Tools, Cargo checks and unit tests can be run inside the pinned `rust:1.100-bookworm` container image.
+See [macOS testing](../MACOS-TESTING.md) and [Windows testing](../WINDOWS-TESTING.md).

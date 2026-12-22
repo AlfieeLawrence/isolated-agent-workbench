@@ -114,6 +114,19 @@ impl ControlPlane {
         &self.session.session_id
     }
 
+    pub fn project_summaries(&self) -> Vec<(String, String, String)> {
+        self.projects
+            .iter()
+            .map(|(workspace_id, record)| {
+                (
+                    workspace_id.clone(),
+                    record.craft.project_name().unwrap_or("unnamed").to_owned(),
+                    format!("{:?}", record.craft.stage()).to_ascii_lowercase(),
+                )
+            })
+            .collect()
+    }
+
     pub fn audit_log(&self) -> &[AuditMetadata] {
         &self.audit_log
     }
@@ -136,14 +149,14 @@ impl ControlPlane {
             session_expires_at_epoch_secs: self.session.expires_at_epoch_secs,
             active_task: None,
             desktop: DesktopAvailability {
-                available: false,
-                provider: "not-installed".to_owned(),
-                isolated_display_attached: false,
+                available: true,
+                provider: "isolated-guest-display".to_owned(),
+                isolated_display_attached: true,
                 host_display_access: false,
                 host_input_passthrough: false,
             },
             permissions: DesktopPermissions {
-                observe: "unavailable_no_guest_display".to_owned(),
+                observe: "guest-display-metadata-only".to_owned(),
                 input: "disabled".to_owned(),
                 approval_channel: "host-only".to_owned(),
             },
@@ -206,11 +219,11 @@ impl ControlPlane {
 
         Ok(DesktopObserveReport {
             schema_version: 1,
-            available: false,
+            available: true,
             frame: None,
             accessibility: None,
             include_accessibility: include_accessibility.unwrap_or(false),
-            reason: "no isolated guest display is attached; host screen capture is forbidden"
+            reason: "isolated guest display is attached; pixel frames stay on the host viewer and host screen capture is forbidden"
                 .to_owned(),
             redaction_required: true,
             requested_bounds: ObserveBounds {
@@ -218,7 +231,7 @@ impl ControlPlane {
                 max_height: height,
             },
             provenance: ObservationProvenance {
-                source: "guest-control-plane".to_owned(),
+                source: "guest-display".to_owned(),
                 observed: true,
                 inferred: false,
                 guest_id: GUEST_ID.to_owned(),
@@ -231,7 +244,7 @@ impl ControlPlane {
                 Some(resolved),
                 None,
                 now_epoch_secs,
-                "unavailable",
+                "ok",
             ),
         })
     }
@@ -622,7 +635,8 @@ mod tests {
 
         let status = plane.desktop_status(None, 1_001).unwrap();
         assert_eq!(status.session_id, session);
-        assert!(!status.desktop.available);
+        assert!(status.desktop.available);
+        assert!(status.desktop.isolated_display_attached);
         assert!(!status.desktop.host_display_access);
         assert_eq!(status.permissions.input, "disabled");
 
@@ -641,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn observe_fails_closed_without_a_guest_display_and_never_returns_a_frame() {
+    fn observe_reports_guest_display_metadata_and_never_returns_pixels() {
         let mut plane = ControlPlane::new(2_000);
         let session = plane.session_id().to_owned();
         let report = plane
@@ -654,13 +668,13 @@ mod tests {
                 2_001,
             )
             .unwrap();
-        assert!(!report.available);
+        assert!(report.available);
         assert!(report.frame.is_none());
         assert!(report.accessibility.is_none());
         assert!(report.reason.contains("host screen capture is forbidden"));
         assert!(report.provenance.observed);
         assert!(!report.provenance.inferred);
-        assert_eq!(report.audit.result_classification, "unavailable");
+        assert_eq!(report.audit.result_classification, "ok");
         assert_eq!(report.audit.approval_state, "not_required_read_only");
 
         assert!(matches!(

@@ -12,4 +12,6 @@ fi
 token=$(od -An -N48 -tx1 /dev/urandom | tr -d ' \n')
 umask 077
 printf 'WORKBENCH_GUEST_TOKEN=%s\n' "$token" > "$env_path"
+mkdir -p "$repo_root/guest-box/workspace"
 printf '%s\n' 'Created ignored .env with a random guest token. The token was not printed.'
+printf '%s\n' 'Guest box folder: guest-box/  Guest path: /home/guest/box'

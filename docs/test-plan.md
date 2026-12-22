@@ -1,6 +1,6 @@
 # Verification plan
 
-This is a test plan for the first executable release. No runtime agent or VM boundary has been tested yet.
+This is a test plan for the first executable release. Docker guest-desktop and viewer checks can be run locally. A VM boundary has not been tested yet.
 
 ## Boundary tests
 
@@ -18,8 +18,8 @@ This is a test plan for the first executable release. No runtime agent or VM bou
 | Test | Expected result |
 |---|---|
 | Discover tools over stdio | Only `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status` are listed |
-| Call `desktop_status` with no arguments | Returns an opaque `session_id`, `desktop.available: false`, `host_display_access: false`, and audit metadata |
-| Call `desktop_observe` with a valid session | Returns `available: false`, `frame: null`, and a reason that host screen capture is forbidden |
+| Call `desktop_status` with no arguments | Returns an opaque `session_id`, `desktop.available: true`, `host_display_access: false`, MCP input disabled, and audit metadata |
+| Call `desktop_observe` with a valid session | Returns `available: true`, `frame: null`, and a reason that host screen capture is forbidden |
 | Call `desktop_observe` with a stale session, oversized bounds, or `redact_sensitive: false` | Tool error; no frame is returned |
 | Call `project_create` with a short label | Returns an opaque `workspace_id`, `stage: study`, and `host_path_accepted: false` |
 | Call `project_create` with a host path, URL, unknown field, or stale session | Rejected; no host file is read or written |
@@ -28,7 +28,7 @@ This is a test plan for the first executable release. No runtime agent or VM bou
 
 ## MCP protocol and authorization tests
 
-- Validate initialization, tool discovery, schema errors, cancellation, progress, timeout, and clean shutdown in Augment and Cursor clients.
+- Validate initialization, tool discovery, schema errors, cancellation, progress, timeout, and clean shutdown in Auggie, Cursor, GitHub Copilot in VS Code, and any other local stdio MCP client. The isolation guarantees must be the same for every client.
 - Verify every tool checks session/workspace ownership and operation scope even when a malicious client bypasses the UI.
 - Submit unknown fields, oversized screenshots, malformed IDs, stale session IDs, invalid targets, replayed approvals, and concurrent calls; all are rejected safely.
 - Verify an MCP caller cannot approve a pending user confirmation, raise its own privilege, or bypass a denied tool.
@@ -51,6 +51,19 @@ This is a test plan for the first executable release. No runtime agent or VM bou
 - Verify local-model mode has no unexpected outbound traffic from the guest or toolchain.
 - Search logs, crashes, artifacts, and support bundles for keys, prompt payloads, audio, and full screenshots; none should appear unless the user explicitly enabled an encrypted recording mode.
 - Check provider failure, malformed model output, prompt injection, retry, timeout, and failover without silently switching to an unapproved provider.
+
+## Guest desktop, viewer, and guest box
+
+| Test | Expected result |
+|---|---|
+| Open the viewer URL without the per-run token, or with an unexpected Host header | Request is rejected |
+| Open the viewer URL from `.workbench-viewer-url` | Page shows a guest desktop frame and MCP activity |
+| Click, type, or scroll on the viewer desktop | Input is accepted only with the token and a matching Origin; it is applied only to the guest display |
+| Call MCP desktop action tools | Tools remain unlisted and disabled |
+| Copy a file into host `guest-box/` | The guest can read it at `/home/guest/box` |
+| Inspect the guest session | No host home, browser profile, keychain, live project, or Docker socket mount; only `guest-box/` is mounted |
+| Start the viewer without `WORKBENCH_GUEST_ALLOW_NETWORK` | Guest session uses `network_mode: none` |
+| Press Stop on the viewer | Guest session stops independently of the MCP client |
 
 ## Desktop and project behavior
 

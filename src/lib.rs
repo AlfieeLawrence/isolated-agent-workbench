@@ -1,10 +1,17 @@
+pub mod activity;
 pub mod approval;
 pub mod approval_store;
 pub mod broker;
 pub mod control;
 pub mod craft;
 pub mod desktop;
+pub mod encoding;
+pub mod guest_box;
+pub mod input;
+pub mod observe;
+pub mod png;
 pub mod provider;
+pub mod viewer;
 
 use serde::{Deserialize, Serialize};
 
@@ -36,17 +43,22 @@ pub struct ProjectStatus {
     pub available: bool,
 }
 
+pub fn is_isolated_desktop_provider(provider: &str) -> bool {
+    provider == "xvfb-isolated" || provider == "synthetic-framebuffer"
+}
+
 pub fn is_expected_status(status: &GuestStatus) -> bool {
     status.schema_version == 1
         && status.guest_id == "workbench-readonly-guest"
-        && status.phase == "foundation"
-        && !status.desktop.available
-        && status.desktop.provider == "not-installed"
+        && status.phase == "guest-desktop"
+        && status.desktop.available
+        && is_isolated_desktop_provider(&status.desktop.provider)
         && !status.project_workbench.available
         && status.host_access == "none"
         && status.network_egress == "no-provider-or-target-network-tools"
-        && status.enabled_operations.len() == 1
+        && status.enabled_operations.len() == 2
         && status.enabled_operations[0] == "status"
+        && status.enabled_operations[1] == "observe"
 }
 
 #[cfg(test)]
@@ -57,27 +69,34 @@ mod tests {
         GuestStatus {
             schema_version: 1,
             guest_id: "workbench-readonly-guest".to_owned(),
-            phase: "foundation".to_owned(),
+            phase: "guest-desktop".to_owned(),
             desktop: DesktopStatus {
-                available: false,
-                provider: "not-installed".to_owned(),
+                available: true,
+                provider: "synthetic-framebuffer".to_owned(),
             },
             project_workbench: ProjectStatus { available: false },
             host_access: "none".to_owned(),
             network_egress: "no-provider-or-target-network-tools".to_owned(),
-            enabled_operations: vec!["status".to_owned()],
+            enabled_operations: vec!["status".to_owned(), "observe".to_owned()],
         }
     }
 
     #[test]
-    fn accepts_only_the_read_only_foundation_status() {
+    fn accepts_only_the_isolated_guest_desktop_status() {
         assert!(is_expected_status(&expected_status()));
+        let mut xvfb = expected_status();
+        xvfb.desktop.provider = "xvfb-isolated".to_owned();
+        assert!(is_expected_status(&xvfb));
     }
 
     #[test]
     fn rejects_status_that_claims_unimplemented_access() {
         let mut status = expected_status();
-        status.desktop.available = true;
+        status.desktop.available = false;
+        assert!(!is_expected_status(&status));
+
+        let mut status = expected_status();
+        status.desktop.provider = "host-display".to_owned();
         assert!(!is_expected_status(&status));
 
         let mut status = expected_status();
@@ -102,12 +121,12 @@ mod tests {
         let payload = r#"{
             "schema_version": 1,
             "guest_id": "workbench-readonly-guest",
-            "phase": "foundation",
-            "desktop": { "available": false, "provider": "not-installed" },
+            "phase": "guest-desktop",
+            "desktop": { "available": true, "provider": "synthetic-framebuffer" },
             "project_workbench": { "available": false },
             "host_access": "none",
             "network_egress": "no-provider-or-target-network-tools",
-            "enabled_operations": ["status"],
+            "enabled_operations": ["status", "observe"],
             "unexpected_field": true
         }"#;
         assert!(serde_json::from_str::<GuestStatus>(payload).is_err());

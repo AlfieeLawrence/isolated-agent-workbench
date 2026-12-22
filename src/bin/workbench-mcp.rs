@@ -7,6 +7,7 @@ use std::{
 
 use isolated_agent_workbench::{
     GuestStatus, MAX_STATUS_BYTES,
+    activity::{McpActivityUpdate, McpToolEvent, ProjectSummary},
     control::{ControlPlane, TOOL_TIMEOUT_SECS, current_epoch_secs, encode_limited_json},
     is_expected_status,
 };
@@ -247,6 +248,68 @@ async fn with_tool_timeout<T>(
         .map_err(|_| "Tool exceeded the time limit.".to_owned())?
 }
 
+async fn report_activity(
+    workbench: &Workbench,
+    tool: &str,
+    classification: &str,
+    session_id: Option<String>,
+    workspace_id: Option<String>,
+) {
+    let (session, projects) = workbench
+        .with_plane(|plane| {
+            Ok((
+                plane.session_id().to_owned(),
+                plane
+                    .project_summaries()
+                    .into_iter()
+                    .map(|(workspace_id, project_name, stage)| ProjectSummary {
+                        workspace_id,
+                        project_name,
+                        stage,
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        })
+        .unwrap_or((String::new(), Vec::new()));
+    let Ok(token) = guest_token() else {
+        return;
+    };
+    let Ok(port) = guest_port() else {
+        return;
+    };
+    let update = McpActivityUpdate {
+        session_id: session_id.clone().or({
+            if session.is_empty() {
+                None
+            } else {
+                Some(session)
+            }
+        }),
+        event: McpToolEvent {
+            tool: tool.to_owned(),
+            result_classification: classification.to_owned(),
+            session_id,
+            workspace_id,
+            timestamp_epoch_secs: current_epoch_secs(),
+        },
+        projects,
+    };
+    let client = match Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return,
+    };
+    let _ = client
+        .post(format!("http://127.0.0.1:{port}/v1/activity"))
+        .bearer_auth(token)
+        .json(&update)
+        .send()
+        .await;
+}
+
 #[tool_router]
 impl Workbench {
     #[tool(
@@ -260,6 +323,7 @@ impl Workbench {
             if encoded.len() > MAX_STATUS_BYTES {
                 return Err("Guest status exceeded the response limit.".to_owned());
             }
+            report_activity(self, "workbench_status", "ok", None, None).await;
             Ok(encoded)
         })
         .await
@@ -270,7 +334,7 @@ impl Workbench {
     )]
     async fn workbench_capabilities(&self) -> Result<String, String> {
         with_tool_timeout(async {
-            serde_json::to_string_pretty(&json!({
+            let encoded = serde_json::to_string_pretty(&json!({
                 "phase": "read-only-mcp",
                 "enabled": [
                     "workbench_status",
@@ -294,14 +358,18 @@ impl Workbench {
                     "host_file_export",
                     "package_install",
                 ],
-                "desktop_observe_mode": "fail-closed-no-guest-display",
+                "desktop_observe_mode": "guest-display-metadata-only",
                 "project_workspace_mode": "in-memory-records-only",
                 "host_screen_access": false,
                 "host_filesystem_access": false,
                 "guest_network_egress": "no-enabled-outbound-tools",
-                "approval_channel": "host-only workbench-approve CLI and approval store implemented; MCP action tools and VM/desktop runtime adapters remain disabled",
+                "human_viewer_input": true,
+                "mcp_desktop_input": false,
+                "approval_channel": "host-only workbench-approve CLI and approval store implemented; MCP action tools remain disabled",
             }))
-            .map_err(|_| "Could not format capabilities.".to_owned())
+            .map_err(|_| "Could not format capabilities.".to_owned())?;
+            report_activity(self, "workbench_capabilities", "ok", None, None).await;
+            Ok(encoded)
         })
         .await
     }
@@ -318,7 +386,7 @@ impl Workbench {
             let report = self.with_plane(|plane| {
                 plane.desktop_status(params.session_id.as_deref(), current_epoch_secs())
             })?;
-            encode_limited_json(&json!({
+            let encoded = encode_limited_json(&json!({
                 "schema_version": report.schema_version,
                 "session_id": report.session_id,
                 "session_mode": report.session_mode,
@@ -330,13 +398,22 @@ impl Workbench {
                 "guest": guest,
                 "audit": report.audit,
             }))
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+            report_activity(
+                self,
+                "desktop_status",
+                "ok",
+                Some(report.session_id.clone()),
+                None,
+            )
+            .await;
+            Ok(encoded)
         })
         .await
     }
 
     #[tool(
-        description = "Observe the isolated guest display. No guest desktop is attached, so this tool fails closed and never captures the host screen."
+        description = "Observe the isolated guest display. Returns metadata only; pixel frames stay on the host viewer. Never captures the host screen."
     )]
     async fn desktop_observe(
         &self,
@@ -354,7 +431,16 @@ impl Workbench {
                     current_epoch_secs(),
                 )
             })?;
-            encode_limited_json(&report).map_err(|err| err.to_string())
+            let encoded = encode_limited_json(&report).map_err(|err| err.to_string())?;
+            report_activity(
+                self,
+                "desktop_observe",
+                "ok",
+                Some(params.session_id.clone()),
+                None,
+            )
+            .await;
+            Ok(encoded)
         })
         .await
     }
@@ -375,7 +461,16 @@ impl Workbench {
                     current_epoch_secs(),
                 )
             })?;
-            encode_limited_json(&report).map_err(|err| err.to_string())
+            let encoded = encode_limited_json(&report).map_err(|err| err.to_string())?;
+            report_activity(
+                self,
+                "project_create",
+                "ok",
+                Some(report.session_id.clone()),
+                Some(report.workspace_id.clone()),
+            )
+            .await;
+            Ok(encoded)
         })
         .await
     }
@@ -396,7 +491,16 @@ impl Workbench {
                     current_epoch_secs(),
                 )
             })?;
-            encode_limited_json(&report).map_err(|err| err.to_string())
+            let encoded = encode_limited_json(&report).map_err(|err| err.to_string())?;
+            report_activity(
+                self,
+                "project_status",
+                "ok",
+                Some(report.session_id.clone()),
+                Some(report.workspace_id.clone()),
+            )
+            .await;
+            Ok(encoded)
         })
         .await
     }
@@ -405,7 +509,7 @@ impl Workbench {
 #[tool_handler(
     name = "isolated-agent-workbench",
     version = "0.1.0",
-    instructions = "Read-only isolated guest control plane. desktop_observe fails closed because no guest display is attached. project_create stores in-memory records only. No desktop input, host file, or external-action tools are available."
+    instructions = "Read-only isolated guest control plane. The AI cannot drive the guest desktop. Human input is available only on the host viewer. project_create stores in-memory records only. No MCP desktop input, host file, or external-action tools are available."
 )]
 impl ServerHandler for Workbench {}
 

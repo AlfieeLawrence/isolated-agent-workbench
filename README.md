@@ -14,7 +14,7 @@ The desktop agent and project workbench share the guest runtime and MCP policy b
 
 ```mermaid
 flowchart LR
-  A[Augment / Cursor / approved MCP client] -->|stdio or authenticated MCP| C[MCP control plane]
+  A[Any local stdio MCP client] -->|stdio MCP| C[MCP control plane]
   C --> P[Policy and consent gate]
   P --> D[Disposable guest desktop]
   P --> W[Per-project isolated workspace]
@@ -41,7 +41,7 @@ flowchart LR
 
 ## Docker or VM
 
-The first Docker Compose service runs the MCP stdio process and authenticated guest-status process in one container, connected only over that container's loopback. The container uses `network_mode: none`, has no published port, and receives no host filesystem mount. It does not yet contain a Linux desktop. Containers share a kernel; this is convenience isolation, not a strong boundary against a hostile workload. A guest that needs to install and exercise arbitrary apps is a better fit for a VM.
+The Docker development prototype now runs a guest desktop as the unprivileged user `guest`. The guest session uses `network_mode: none` by default, publishes no ports, and mounts only the dedicated `guest-box/` folder. A host viewer on `127.0.0.1` shows the guest desktop and MCP activity. The human user can click, type, and scroll in that viewer. MCP action tools stay disabled. Containers share a kernel; this is a development boundary, not a VM boundary.
 
 For a strict zero-trust boundary, use a dedicated VM with snapshots, no shared folders by default, host-only connectivity for MCP, and an egress firewall. If a host companion is not allowed, grant files through a user-selected upload/download flow in the guest viewer rather than direct filesystem access. If the software must run on a machine where installing Docker Desktop or a VM manager is prohibited, host the VM on an approved separate Windows/Linux machine. The guest controls only apps opened in that VM.
 
@@ -55,9 +55,9 @@ This is an original design based on public feature descriptions. It contains no 
 
 ## Prototype status
 
-The current Rust implementation provides a verified read-only MCP stdio control plane (`workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, `project_status`) and a loopback-only authenticated `guest-agent` inside a `network_mode: none` Docker Compose container with no published ports and no host mounts. `desktop_observe` fails closed because no guest display is attached and never captures the host screen. `project_create` assigns opaque workspace IDs and stores in-memory project records only; it rejects host paths and does not write host or guest files. The implementation also includes synthetically unit-tested Rust policy and workflow core modules (`src/provider.rs`, `src/approval.rs`, `src/approval_store.rs`, `src/desktop.rs`, `src/craft.rs`, `src/broker.rs`, `src/control.rs`) and a separate host-only operator CLI (`src/bin/workbench-approve.rs`, excluded from the guest container image) for guest-provider trust boundaries, out-of-band host approval enforcement, evidence-backed Craft (`Study -> Build -> Check`) sessions, and exact-item staged host file import/export. No MCP write/action tools are exposed yet; real VM hypervisor adapters, a Linux guest desktop adapter, and an interactive host approval UI are not yet implemented.
+The current Rust implementation provides a read-only MCP stdio control plane (`workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, `project_status`), a guest desktop, a localhost viewer, human viewer input, and the guest box. `desktop_observe` reports guest-display metadata and never captures the host screen. Pixel frames stay on the viewer. `project_create` still stores in-memory MCP records and rejects host paths. The guest can edit files in `/home/guest/box`. No MCP write/action tools are exposed. Real VM hypervisor adapters are not yet implemented.
 
-The guest service is a container protocol prototype, not a hardened guest desktop. Docker container mode shares the host kernel; use a dedicated VM for untrusted installers or company data. The first real desktop and project actions require a separate permission UI, guest image review, client compatibility checks, and the verification plan below. Rust formatting, Cargo metadata, the Linux-container Rust build, the MCP smoke tests, and the Docker image build have passed. Native Windows compilation remains unverified until the Microsoft C++ Build Tools workload and Windows SDK install finishes; VS Code Insiders does not include those compiler tools.
+The workbench is client-agnostic. Auggie, Cursor, GitHub Copilot in VS Code, and any other local stdio MCP client use the same guest session. ChatGPT web cannot use a local stdio server. Docker container mode shares the host kernel. See [Guest box](docs/guest-box.md), [macOS testing](MACOS-TESTING.md), and [Windows testing](WINDOWS-TESTING.md).
 
 - [Feature comparison](docs/feature-comparison.md)
 - [Security architecture](docs/security-architecture.md)
@@ -66,4 +66,6 @@ The guest service is a container protocol prototype, not a hardened guest deskto
 - [Verification plan](docs/test-plan.md)
 - [Prototype setup](docs/prototype-setup.md)
 - [Cursor continuation prompt](CURSOR_PROMPT.md)
-- [macOS deployed testing](MACOS-TESTING.md)
+- [Guest box](docs/guest-box.md)
+- [macOS testing](MACOS-TESTING.md)
+- [Windows testing](WINDOWS-TESTING.md)

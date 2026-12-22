@@ -1,0 +1,6 @@
+# Optional override. Use only after Alfie explicitly enables guest network access.
+# This gives the guest outbound network so it can download into /home/guest/box.
+# It still publishes no host ports and mounts no folder except the guest box.
+services:
+  workbench-session:
+    network_mode: bridge

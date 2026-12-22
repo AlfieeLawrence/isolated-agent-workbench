@@ -8,3 +8,5 @@ node_modules/
 output/
 outputs/
 tmp/
+.workbench-viewer-url
+.workbench-approvals.json

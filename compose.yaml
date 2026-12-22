@@ -6,7 +6,7 @@ services:
     restart: "no"
     init: true
     network_mode: none
-    user: "65532:65532"
+    user: "10001:10001"
     read_only: true
     cap_drop:
       - ALL
@@ -16,9 +16,44 @@ services:
     mem_limit: 128m
     cpus: 0.50
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=8m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      - /home/guest:rw,noexec,nosuid,nodev,size=16m
     environment:
       WORKBENCH_GUEST_TOKEN: ${WORKBENCH_GUEST_TOKEN:?Run the setup script to create .env first}
       WORKBENCH_GUEST_BIND: "127.0.0.1"
       WORKBENCH_GUEST_PORT: "43172"
       WORKBENCH_GUEST_AUTOSTART: "1"
+      WORKBENCH_DESKTOP_MODE: "synthetic"
+
+  workbench-session:
+    build:
+      context: .
+      dockerfile: guest/Dockerfile
+    container_name: isolated-workbench-guest
+    restart: "no"
+    init: true
+    network_mode: none
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    shm_size: 64m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+      - /home/guest:rw,nosuid,nodev,size=64m
+    volumes:
+      - ./guest-box:/home/guest/box:rw
+    environment:
+      WORKBENCH_GUEST_TOKEN: ${WORKBENCH_GUEST_TOKEN:?Run the setup script to create .env first}
+      WORKBENCH_GUEST_BIND: "127.0.0.1"
+      WORKBENCH_GUEST_PORT: "43172"
+      WORKBENCH_GUEST_AUTOSTART: "0"
+      WORKBENCH_DESKTOP_MODE: "xvfb"
+      DISPLAY: ":99"
+      HOME: "/home/guest"
+    entrypoint: ["/usr/local/bin/guest-session"]

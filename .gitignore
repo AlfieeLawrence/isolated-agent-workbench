@@ -7,3 +7,6 @@ target/
 Thumbs.db
 *.tmp
 .workbench-approvals.json
+.workbench-viewer-url
+guest-box/*
+!guest-box/README.txt

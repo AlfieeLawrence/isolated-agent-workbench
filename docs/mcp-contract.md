@@ -7,13 +7,13 @@
 | `workbench_status` | Read guest phase, readiness and enabled-operation status | Read-only, authenticated local request |
 | `workbench_capabilities` | Report which planned operations are enabled or disabled | Static read-only response |
 | `desktop_status` | Report guest desktop availability, the current read-only session, and permission state | Read-only; optional `session_id` |
-| `desktop_observe` | Attempt a bounded guest-frame observation | Read-only; fails closed while no isolated guest display is attached; never captures the host screen |
-| `project_create` | Create an in-memory project record and assign an opaque workspace ID | No host path accepted; no host or guest file writes |
+| `desktop_observe` | Report isolated guest-display metadata | Read-only; pixel frames stay on the host viewer; never captures the host screen |
+| `project_create` | Create an in-memory project record and assign an opaque workspace ID | No host path accepted; MCP does not write host files |
 | `project_status` | Show Study/Build/Check state for a session-owned workspace | Read-only; ownership checked against `session_id` |
 
 `workbench_status` and `workbench_capabilities` accept no paths, URLs, shell commands, app names, or free-form instructions. The Phase 2 tools accept only opaque IDs, bounded observe parameters, and a short project label. Unknown fields, stale session IDs, path-like project names, oversized observe bounds, and disabled redaction are rejected. The current host connector calls only the fixed loopback guest status URL, rejects redirects and oversized responses, and validates the returned schema.
 
-The Rust policy/core modules (src/provider.rs, src/approval.rs, src/craft.rs, src/broker.rs, src/control.rs) are implemented and verified with synthetic unit tests, but no write or external-action MCP tools are registered until an interactive host approval UI and VM/desktop runtime exist.
+Human viewer input is a host-only channel. No MCP write or desktop-action tools are registered. The AI client cannot click, type, or scroll the guest desktop.
 
 ## Planned tools
 
@@ -62,7 +62,7 @@ Do not expose `desktop_confirm` as an agent-callable approval tool. The host/use
 
 ## Client transport
 
-- **Augment CLI:** use a local `stdio` MCP process. In Docker mode, the client starts the Compose service on demand; its MCP process and guest-status process communicate over container loopback inside a `network_mode: none` namespace. Confirm support for remote transports against the installed Auggie CLI version before depending on them.
-- **Cursor / Grok Build:** use the same local `stdio` command. The prototype has no HTTP listener or published port.
+- **Any local stdio MCP client**, including Auggie, Cursor, and GitHub Copilot in VS Code: start the viewer first, then run `docker exec -i isolated-workbench-guest /usr/local/bin/workbench-mcp`. The workbench behavior and isolation guarantees are the same for every such client.
 - **ChatGPT web:** requires a remote HTTPS MCP endpoint or OpenAI Secure MCP Tunnel for a private local server; it does not directly reach a local listener. Current plan and workspace admin policies determine whether a custom server can be connected.
+- Any client that cannot launch a local stdio MCP command cannot use this prototype as-is.
 - Do not store credentials in committed client MCP JSON. Use environment/secret interpolation supported by that client or a short-lived credential helper.
