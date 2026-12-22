@@ -1,8 +1,24 @@
-use std::{env, fs, process::Stdio, time::Duration};
+use std::{
+    env, fs,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use isolated_agent_workbench::{GuestStatus, MAX_STATUS_BYTES, is_expected_status};
+use isolated_agent_workbench::{
+    GuestStatus, MAX_STATUS_BYTES,
+    control::{ControlPlane, TOOL_TIMEOUT_SECS, current_epoch_secs, encode_limited_json},
+    is_expected_status,
+};
 use reqwest::{Client, redirect::Policy};
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router, transport::stdio};
+use rmcp::{
+    ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Deserialize;
 use serde_json::json;
 use tokio::{
     net::TcpStream,
@@ -10,7 +26,68 @@ use tokio::{
 };
 
 #[derive(Clone)]
-struct Workbench;
+struct Workbench {
+    plane: Arc<Mutex<ControlPlane>>,
+}
+
+impl Workbench {
+    fn new() -> Self {
+        Self {
+            plane: Arc::new(Mutex::new(ControlPlane::default())),
+        }
+    }
+
+    fn with_plane<T>(
+        &self,
+        f: impl FnOnce(&mut ControlPlane) -> Result<T, isolated_agent_workbench::control::ControlError>,
+    ) -> Result<T, String> {
+        let mut plane = self
+            .plane
+            .lock()
+            .map_err(|_| "Control plane lock is unavailable.".to_owned())?;
+        f(&mut plane).map_err(|err| err.to_string())
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DesktopStatusParams {
+    /// Optional opaque session ID. Omit to discover the current read-only session.
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DesktopObserveParams {
+    /// Opaque session ID issued by desktop_status.
+    session_id: String,
+    /// Maximum frame width. Defaults to 1280 and cannot exceed 1920.
+    max_width: Option<u32>,
+    /// Maximum frame height. Defaults to 720 and cannot exceed 1080.
+    max_height: Option<u32>,
+    /// Sensitive-region redaction. Must remain true.
+    redact_sensitive: Option<bool>,
+    /// Request an accessibility summary. No guest display is attached yet.
+    include_accessibility: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProjectCreateParams {
+    /// Opaque session ID issued by desktop_status.
+    session_id: String,
+    /// Short project label. Host paths and URLs are rejected.
+    project_name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProjectStatusParams {
+    /// Opaque session ID issued by desktop_status.
+    session_id: String,
+    /// Opaque workspace ID issued by project_create.
+    workspace_id: String,
+}
 
 fn token_from_env_file() -> Option<String> {
     let executable = env::current_exe().ok()?;
@@ -162,53 +239,180 @@ async fn read_guest_status() -> Result<GuestStatus, String> {
     Ok(status)
 }
 
+async fn with_tool_timeout<T>(
+    fut: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(Duration::from_secs(TOOL_TIMEOUT_SECS), fut)
+        .await
+        .map_err(|_| "Tool exceeded the time limit.".to_owned())?
+}
+
 #[tool_router]
 impl Workbench {
     #[tool(
         description = "Read the isolated guest readiness and enabled operations. This tool has no side effects."
     )]
     async fn workbench_status(&self) -> Result<String, String> {
-        let status = read_guest_status().await?;
-        serde_json::to_string_pretty(&status)
-            .map_err(|_| "Could not format guest status.".to_owned())
+        with_tool_timeout(async {
+            let status = read_guest_status().await?;
+            let encoded = serde_json::to_string_pretty(&status)
+                .map_err(|_| "Could not format guest status.".to_owned())?;
+            if encoded.len() > MAX_STATUS_BYTES {
+                return Err("Guest status exceeded the response limit.".to_owned());
+            }
+            Ok(encoded)
+        })
+        .await
     }
 
     #[tool(
         description = "List the prototype scope and disabled capabilities. This tool has no side effects."
     )]
     async fn workbench_capabilities(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(&json!({
-            "phase": "read-only-foundation",
-            "enabled": ["workbench_status", "workbench_capabilities"],
-            "disabled": [
-                "desktop_observe",
-                "desktop_input",
-                "project_inspect",
-                "project_build",
-                "host_file_import",
-                "host_file_export",
-                "package_install",
-            ],
-            "host_screen_access": false,
-            "host_filesystem_access": false,
-            "guest_network_egress": "no-enabled-outbound-tools",
-            "approval_channel": "host-only workbench-approve CLI and approval store implemented; MCP action tools and VM/desktop runtime adapters remain disabled",
-        }))
-        .map_err(|_| "Could not format capabilities.".to_owned())
+        with_tool_timeout(async {
+            serde_json::to_string_pretty(&json!({
+                "phase": "read-only-mcp",
+                "enabled": [
+                    "workbench_status",
+                    "workbench_capabilities",
+                    "desktop_status",
+                    "desktop_observe",
+                    "project_create",
+                    "project_status"
+                ],
+                "disabled": [
+                    "desktop_plan",
+                    "desktop_start",
+                    "desktop_execute",
+                    "desktop_input",
+                    "desktop_stop",
+                    "project_inspect",
+                    "project_build",
+                    "project_check",
+                    "project_export",
+                    "host_file_import",
+                    "host_file_export",
+                    "package_install",
+                ],
+                "desktop_observe_mode": "fail-closed-no-guest-display",
+                "project_workspace_mode": "in-memory-records-only",
+                "host_screen_access": false,
+                "host_filesystem_access": false,
+                "guest_network_egress": "no-enabled-outbound-tools",
+                "approval_channel": "host-only workbench-approve CLI and approval store implemented; MCP action tools and VM/desktop runtime adapters remain disabled",
+            }))
+            .map_err(|_| "Could not format capabilities.".to_owned())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Report guest desktop availability, the current read-only session, and permission state. This tool has no side effects."
+    )]
+    async fn desktop_status(
+        &self,
+        Parameters(params): Parameters<DesktopStatusParams>,
+    ) -> Result<String, String> {
+        with_tool_timeout(async {
+            let guest = read_guest_status().await?;
+            let report = self.with_plane(|plane| {
+                plane.desktop_status(params.session_id.as_deref(), current_epoch_secs())
+            })?;
+            encode_limited_json(&json!({
+                "schema_version": report.schema_version,
+                "session_id": report.session_id,
+                "session_mode": report.session_mode,
+                "session_created_at_epoch_secs": report.session_created_at_epoch_secs,
+                "session_expires_at_epoch_secs": report.session_expires_at_epoch_secs,
+                "active_task": report.active_task,
+                "desktop": report.desktop,
+                "permissions": report.permissions,
+                "guest": guest,
+                "audit": report.audit,
+            }))
+            .map_err(|err| err.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Observe the isolated guest display. No guest desktop is attached, so this tool fails closed and never captures the host screen."
+    )]
+    async fn desktop_observe(
+        &self,
+        Parameters(params): Parameters<DesktopObserveParams>,
+    ) -> Result<String, String> {
+        with_tool_timeout(async {
+            let _guest = read_guest_status().await?;
+            let report = self.with_plane(|plane| {
+                plane.desktop_observe(
+                    &params.session_id,
+                    params.max_width,
+                    params.max_height,
+                    params.redact_sensitive,
+                    params.include_accessibility,
+                    current_epoch_secs(),
+                )
+            })?;
+            encode_limited_json(&report).map_err(|err| err.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Create an in-memory project record and assign an opaque workspace ID. Host paths are rejected. This tool does not write host or guest files."
+    )]
+    async fn project_create(
+        &self,
+        Parameters(params): Parameters<ProjectCreateParams>,
+    ) -> Result<String, String> {
+        with_tool_timeout(async {
+            let _guest = read_guest_status().await?;
+            let report = self.with_plane(|plane| {
+                plane.project_create(
+                    &params.session_id,
+                    &params.project_name,
+                    current_epoch_secs(),
+                )
+            })?;
+            encode_limited_json(&report).map_err(|err| err.to_string())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read Study/Build/Check state for a session-owned in-memory project. This tool has no side effects."
+    )]
+    async fn project_status(
+        &self,
+        Parameters(params): Parameters<ProjectStatusParams>,
+    ) -> Result<String, String> {
+        with_tool_timeout(async {
+            let _guest = read_guest_status().await?;
+            let report = self.with_plane(|plane| {
+                plane.project_status(
+                    &params.session_id,
+                    &params.workspace_id,
+                    current_epoch_secs(),
+                )
+            })?;
+            encode_limited_json(&report).map_err(|err| err.to_string())
+        })
+        .await
     }
 }
 
 #[tool_handler(
     name = "isolated-agent-workbench",
     version = "0.1.0",
-    instructions = "Read-only status and capability reporting for an isolated guest. No desktop or host file actions are available."
+    instructions = "Read-only isolated guest control plane. desktop_observe fails closed because no guest display is attached. project_create stores in-memory records only. No desktop input, host file, or external-action tools are available."
 )]
 impl ServerHandler for Workbench {}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut guest = start_embedded_guest().await?;
-    let result = Workbench.serve(stdio()).await?.waiting().await;
+    let result = Workbench::new().serve(stdio()).await?.waiting().await;
     if let Some(guest) = guest.as_mut() {
         let _ = guest.kill().await;
         let _ = guest.wait().await;

@@ -1,6 +1,7 @@
 pub mod approval;
 pub mod approval_store;
 pub mod broker;
+pub mod control;
 pub mod craft;
 pub mod desktop;
 pub mod provider;

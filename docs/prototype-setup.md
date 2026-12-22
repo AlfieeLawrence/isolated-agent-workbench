@@ -1,6 +1,6 @@
 # Read-only prototype setup
 
-This prototype has two tools: `workbench_status` and `workbench_capabilities`. Both are read-only. It does not control a desktop or access host files.
+This prototype exposes six read-only MCP tools: `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status`. It does not control a desktop or access host files. `desktop_observe` reports that no guest display is attached. `project_create` keeps records in memory for the life of the MCP process.
 
 ## Prerequisites
 
@@ -36,7 +36,7 @@ cargo test --locked
 
 The setup script creates an ignored `.env` file with a random 48-byte token and never prints it. Compose starts an MCP stdio container with `network_mode: none`, no published port, and no host mounts. The MCP process starts the guest-status child inside that same container; the two processes communicate over container loopback. The container has no external network. Compose is launched on demand by the MCP client and removed when the client exits.
 
-`cargo test --locked` includes smoke tests that start a temporary loopback guest service and MCP process, check the stdio handshake and tool calls, verify unauthenticated guest requests are rejected, and verify the MCP process can start its own guest child. It does not test Docker kernel isolation, a desktop, a VM, or the three named clients.
+`cargo test --locked` includes smoke tests that start a temporary loopback guest service and MCP process, check the stdio handshake and the six read-only tool calls, verify unauthenticated guest requests are rejected, reject unknown fields, stale IDs, and host-path project names, and verify the MCP process can start its own guest child. It does not test Docker kernel isolation, a desktop, a VM, or the three named clients.
 
 ## Connect Augment CLI
 
@@ -95,6 +95,10 @@ Keep `tunnel-client` running while connecting the custom MCP server in ChatGPT u
 
 - `workbench_status` reports only guest prototype status.
 - `workbench_capabilities` reports the enabled and disabled scope.
+- `desktop_status` returns the current opaque `session_id`, guest status, and permission state. Call it with `{}` or `{ "session_id": "<id>" }`.
+- `desktop_observe` requires `{ "session_id": "<id>" }` and returns `available: false` with no frame while no guest display is attached.
+- `project_create` requires `{ "session_id": "<id>", "project_name": "demo-site" }` and returns an opaque `workspace_id`. Host paths and URLs are rejected.
+- `project_status` requires `{ "session_id": "<id>", "workspace_id": "<id>" }`.
 - A missing container or token produces an error result; it does not enable a fallback action.
 
-Global Augment, Cursor, and ChatGPT client configurations are never modified automatically by this repository. This remains a read-only MCP prototype: the `provider`, `approval`, `approval_store`, `desktop`, `craft`, and `broker` Rust policy/core modules plus the host-only `workbench-approve` CLI (intentionally excluded from the guest container image) are implemented and verified with local synthetic tests, while real VM hypervisor adapters, a Linux guest desktop adapter, an interactive host approval UI, and live MCP action tools remain unbuilt and disabled. On Windows hosts without native Rust/MSVC Build Tools, Cargo checks and unit tests can be run inside the pinned `rust:1.100-bookworm` container image.
+Global Augment, Cursor, and ChatGPT client configurations are never modified automatically by this repository. This remains a read-only MCP prototype: the `provider`, `approval`, `approval_store`, `desktop`, `craft`, `broker`, and `control` Rust policy/core modules plus the host-only `workbench-approve` CLI (intentionally excluded from the guest container image) are implemented and verified with local synthetic tests, while real VM hypervisor adapters, a Linux guest desktop adapter, an interactive host approval UI, and live MCP action tools remain unbuilt and disabled. On Windows hosts without native Rust/MSVC Build Tools, Cargo checks and unit tests can be run inside the pinned `rust:1.100-bookworm` container image.

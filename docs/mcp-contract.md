@@ -6,10 +6,14 @@
 |---|---|---|
 | `workbench_status` | Read guest phase, readiness and enabled-operation status | Read-only, authenticated local request |
 | `workbench_capabilities` | Report which planned operations are enabled or disabled | Static read-only response |
+| `desktop_status` | Report guest desktop availability, the current read-only session, and permission state | Read-only; optional `session_id` |
+| `desktop_observe` | Attempt a bounded guest-frame observation | Read-only; fails closed while no isolated guest display is attached; never captures the host screen |
+| `project_create` | Create an in-memory project record and assign an opaque workspace ID | No host path accepted; no host or guest file writes |
+| `project_status` | Show Study/Build/Check state for a session-owned workspace | Read-only; ownership checked against `session_id` |
 
-Neither tool accepts paths, URLs, shell commands, app names, or free-form instructions. The current host connector calls only the fixed loopback guest status URL, rejects redirects and oversized responses, and validates the returned schema.
+`workbench_status` and `workbench_capabilities` accept no paths, URLs, shell commands, app names, or free-form instructions. The Phase 2 tools accept only opaque IDs, bounded observe parameters, and a short project label. Unknown fields, stale session IDs, path-like project names, oversized observe bounds, and disabled redaction are rejected. The current host connector calls only the fixed loopback guest status URL, rejects redirects and oversized responses, and validates the returned schema.
 
-The Rust policy/core modules (src/provider.rs, src/approval.rs, src/craft.rs, src/broker.rs) are implemented and verified with synthetic unit tests, but no write or external-action MCP tools are registered until an interactive host approval UI and VM/desktop runtime exist.
+The Rust policy/core modules (src/provider.rs, src/approval.rs, src/craft.rs, src/broker.rs, src/control.rs) are implemented and verified with synthetic unit tests, but no write or external-action MCP tools are registered until an interactive host approval UI and VM/desktop runtime exist.
 
 ## Planned tools
 

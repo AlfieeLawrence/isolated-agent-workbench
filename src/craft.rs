@@ -297,6 +297,7 @@ impl WorkspaceLayout {
 }
 
 /// Evidence-backed Study -> Build -> Check state machine for a disposable guest workspace.
+#[derive(Debug)]
 pub struct CraftSession {
     layout: WorkspaceLayout,
     target: CraftTarget,
@@ -370,6 +371,17 @@ impl CraftSession {
             output_paths: BTreeSet::new(),
             checks: Vec::new(),
         })
+    }
+
+    pub fn workspace_id(&self) -> &str {
+        &self.layout.workspace_id
+    }
+
+    pub fn project_name(&self) -> Option<&str> {
+        match &self.target {
+            CraftTarget::NewWebProject { project_name } => Some(project_name.as_str()),
+            CraftTarget::ApprovedWebsite { .. } => None,
+        }
     }
 
     pub fn stage(&self) -> CraftStage {
