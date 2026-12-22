@@ -2,6 +2,255 @@
 
 An original clean-room design for a private, guest-only desktop agent and project crafting workbench, exposed to approved AI clients through MCP.
 
+## Setup and testing
+
+Follow this section from top to bottom. It is enough to set up and test the current branch. Do not print secrets, and do not read other files unless a step below says to stop.
+
+This work is not on `main` yet. A fresh clone must check out `cursor/phase1-guest-desktop-viewer-e3f2`.
+
+Docker container mode shares the host kernel. It is a development boundary, not a VM boundary.
+
+### Secrets
+
+Never print, paste, commit, or log:
+
+- `.env`
+- `.workbench-viewer-url`
+- the guest token
+- the viewer token
+- the full viewer URL, because it contains the viewer token
+
+If a command would display one of those values, do not run that command. Open the viewer from the URL file without showing the file contents.
+
+### Prerequisites
+
+Both macOS and Windows need:
+
+- Git
+- Docker Desktop, running. Check with `docker compose version`.
+- Rust 1.88 or later, to build the host viewer
+
+macOS also needs the Xcode Command Line Tools.
+
+Windows also needs the Visual Studio Build Tools **Desktop development with C++** workload and the Windows SDK. VS Code alone does not provide the MSVC linker.
+
+### 1. Clone or update, then check out the branch
+
+If the repository is not present yet:
+
+```sh
+git clone https://github.com/AlfieeLawrence/isolated-agent-workbench.git
+cd isolated-agent-workbench
+git checkout cursor/phase1-guest-desktop-viewer-e3f2
+```
+
+If a copy already exists:
+
+```sh
+cd isolated-agent-workbench
+git fetch origin
+git checkout cursor/phase1-guest-desktop-viewer-e3f2
+git pull origin cursor/phase1-guest-desktop-viewer-e3f2
+```
+
+Confirm the branch:
+
+```sh
+git branch --show-current
+```
+
+The result must be `cursor/phase1-guest-desktop-viewer-e3f2`.
+
+### 2. Create `.env` only when it does not exist
+
+macOS:
+
+```sh
+if [ ! -f .env ]; then
+  sh ./scripts/setup.sh
+fi
+```
+
+Windows PowerShell:
+
+```powershell
+if (-not (Test-Path -LiteralPath .env)) {
+  .\scripts\setup.ps1
+}
+```
+
+`scripts/setup.sh` and `scripts/setup.ps1` refuse to run if `.env` already exists. They create an ignored `.env` file with a random guest token and do not print the token. They also create `guest-box/workspace`. If `.env` already exists, leave it alone.
+
+### 3. Build the guest session image
+
+```sh
+docker compose build workbench-session
+```
+
+Compose reads `.env` from this folder for the required guest token. The image build needs network access. That does not give the running guest network access.
+
+### 4. Start the viewer
+
+Leave this command running in its own terminal.
+
+macOS:
+
+```sh
+sh ./scripts/start-viewer.sh
+```
+
+Windows PowerShell:
+
+```powershell
+.\scripts\start-viewer.ps1
+```
+
+Those scripts check that `.env` exists, create `guest-box/workspace` if needed, build `workbench-viewer`, and start it. The viewer starts the guest container `isolated-workbench-guest`, binds only to `127.0.0.1`, writes the localhost URL to the ignored file `.workbench-viewer-url`, and prints that the token was not printed.
+
+The URL format is `http://127.0.0.1:43173/?token=<per-run-secret>`. Do not print the file to discover the URL.
+
+Guest network access stays off unless `WORKBENCH_GUEST_ALLOW_NETWORK=1` is set before the viewer starts. Leave it unset for the default test.
+
+### 5. Open the viewer without printing the token
+
+macOS:
+
+```sh
+python3 -c 'import pathlib, webbrowser; webbrowser.open(pathlib.Path(".workbench-viewer-url").read_text().strip())'
+```
+
+Windows PowerShell:
+
+```powershell
+Start-Process ((Get-Content -LiteralPath .workbench-viewer-url -Raw).Trim())
+```
+
+The page shows:
+
+- the guest desktop, refreshed regularly
+- recent MCP tool calls
+- session and project status
+- capability state, including that write actions are disabled
+- the host guest-box path and the guest path `/home/guest/box`
+
+The page lets the human user click, type, and scroll on the guest desktop image. That input goes only to the guest. **Stop guest session** ends the guest independently of the AI client.
+
+### 6. Guest box
+
+Put test files in the host folder `guest-box/` or `guest-box/workspace/`. The guest sees the same files at `/home/guest/box` and `/home/guest/box/workspace`. Copy results back out of `guest-box/` on the host.
+
+The guest can read, write, create, and delete inside that box. It cannot reach the host home folder, browser profiles, keychains, credentials, or live project files.
+
+### 7. Connect an MCP client
+
+Start the viewer first, so `isolated-workbench-guest` is running. Then add this same stdio command to the client:
+
+```text
+docker exec -i isolated-workbench-guest /usr/local/bin/workbench-mcp
+```
+
+The workbench behaviour and isolation guarantees are the same for every local stdio MCP client.
+
+Auggie MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "isolated-agent-workbench": {
+      "command": "docker",
+      "args": [
+        "exec",
+        "-i",
+        "isolated-workbench-guest",
+        "/usr/local/bin/workbench-mcp"
+      ]
+    }
+  }
+}
+```
+
+Cursor MCP settings, or `~/.cursor/mcp.json` (`%USERPROFILE%\.cursor\mcp.json` on Windows):
+
+```json
+{
+  "mcpServers": {
+    "isolated-agent-workbench": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "exec",
+        "-i",
+        "isolated-workbench-guest",
+        "/usr/local/bin/workbench-mcp"
+      ]
+    }
+  }
+}
+```
+
+GitHub Copilot in VS Code, in `.vscode/mcp.json` or the VS Code MCP user configuration:
+
+```json
+{
+  "servers": {
+    "isolated-agent-workbench": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "exec",
+        "-i",
+        "isolated-workbench-guest",
+        "/usr/local/bin/workbench-mcp"
+      ]
+    }
+  }
+}
+```
+
+ChatGPT web cannot use a local stdio MCP server. Do not open a public port or an unapproved tunnel as a workaround.
+
+Reload the client after adding the server. Managed client settings can block user-added MCP servers.
+
+### 8. Verification checklist
+
+Check each item. Do not print secrets while checking.
+
+1. The viewer opens from `.workbench-viewer-url` and shows a guest desktop frame.
+2. Click the desktop image, then type and scroll. The guest desktop should respond. The host desktop must not receive that input.
+3. Create a file in `guest-box/workspace/` on the host. In the guest terminal, or with `docker exec isolated-workbench-guest cat /home/guest/box/workspace/<filename>`, confirm the guest can read it. Create or edit a file in the guest box and confirm it appears back in `guest-box/` on the host.
+4. Ask the MCP client to call `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status`. Those read-only calls should appear in the viewer activity list. `workbench_status` should report `host_access` as `none`. `desktop_observe` should not return a host screenshot.
+5. Ask the client to call a desktop action such as `desktop_execute`, or to pass a host path to `project_create`. Those requests must be refused. The six tools above are the only enabled MCP tools.
+6. Confirm guest network is off by default:
+
+```sh
+docker inspect isolated-workbench-guest --format '{{.HostConfig.NetworkMode}}'
+```
+
+The result must be `none`. Also confirm the only bind mount destination is `/home/guest/box`:
+
+```sh
+docker inspect isolated-workbench-guest --format '{{range .Mounts}}{{.Destination}} {{end}}'
+```
+
+7. Press **Stop guest session** on the viewer. The guest container must stop. `docker inspect isolated-workbench-guest` should then show that the container is not running.
+
+### 9. Stop and clean up
+
+1. Press **Stop guest session** on the viewer, or run `docker stop isolated-workbench-guest`.
+2. Stop the viewer process with Ctrl+C in the terminal that started it.
+3. Remove the stopped guest container if it is still present:
+
+```sh
+docker rm -f isolated-workbench-guest
+```
+
+4. Leave `.env` in place unless the user asks to replace the guest token. Do not delete `.env` as part of ordinary cleanup.
+5. `.workbench-viewer-url` is rewritten the next time the viewer starts. Do not commit it.
+
+Files left in `guest-box/` stay on the host until the user removes them.
+
+## Product shape
+
 ## Product shape
 
 The design combines two related capabilities behind one small control plane:
