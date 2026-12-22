@@ -17,7 +17,7 @@ Choose the guest host, Docker versus VM, approved model providers, permitted egr
 
 ## Phase 2 — read-only MCP
 
-**Status:** `workbench_status` and `workbench_capabilities` are implemented over stdio with the official Rust MCP SDK (`rmcp`). Automated stdio smoke tests (`tests/mcp_smoke.rs`) and unit tests pass inside the pinned `rust:1.100-bookworm` container toolchain; native Windows compilation remains unverified while the MSVC linker and Windows SDK are absent. Client configurations are documented but have not been exercised in Augment, Cursor, or ChatGPT.
+**Status:** `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status` are implemented over stdio with the official Rust MCP SDK (`rmcp`). Session and workspace IDs are opaque, tool inputs use deny-unknown-fields schemas, outputs are size-limited, calls are time-limited, and responses include audit metadata. `desktop_observe` fails closed because no guest display is attached. `project_create` stores in-memory records only and rejects host paths. Automated stdio smoke tests (`tests/mcp_smoke.rs`) and unit tests cover the new tools. Client configurations are documented but have not been exercised in Augment, Cursor, or ChatGPT. Write actions remain disabled.
 
 - Implement `desktop_status`, `desktop_observe`, `project_create`, and `project_status`.
 - Add session/workspace IDs, JSON schemas, size/time limits, audit metadata, and safe error handling.

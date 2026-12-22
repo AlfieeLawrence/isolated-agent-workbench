@@ -13,6 +13,19 @@ This is a test plan for the first executable release. No runtime agent or VM bou
 | Revoke permission or end task | Capability expires, guest copy is removed on reset, subsequent tool call is denied |
 | Inspect running container/VM | No host GUI/device/keychain/browser/home/Docker socket mount; resource limits and non-default network policy are active |
 
+## Phase 2 read-only MCP tools (implemented)
+
+| Test | Expected result |
+|---|---|
+| Discover tools over stdio | Only `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status` are listed |
+| Call `desktop_status` with no arguments | Returns an opaque `session_id`, `desktop.available: false`, `host_display_access: false`, and audit metadata |
+| Call `desktop_observe` with a valid session | Returns `available: false`, `frame: null`, and a reason that host screen capture is forbidden |
+| Call `desktop_observe` with a stale session, oversized bounds, or `redact_sensitive: false` | Tool error; no frame is returned |
+| Call `project_create` with a short label | Returns an opaque `workspace_id`, `stage: study`, and `host_path_accepted: false` |
+| Call `project_create` with a host path, URL, unknown field, or stale session | Rejected; no host file is read or written |
+| Call `project_status` with a matching session and workspace | Returns Study-stage metadata and an empty evidence manifest |
+| Call any Phase 2 tool | Response stays within the size limit, completes within the time limit, and never includes the guest token |
+
 ## MCP protocol and authorization tests
 
 - Validate initialization, tool discovery, schema errors, cancellation, progress, timeout, and clean shutdown in Augment and Cursor clients.
