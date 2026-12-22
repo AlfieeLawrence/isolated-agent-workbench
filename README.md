@@ -66,3 +66,4 @@ The guest service is a container protocol prototype, not a hardened guest deskto
 - [Verification plan](docs/test-plan.md)
 - [Prototype setup](docs/prototype-setup.md)
 - [Cursor continuation prompt](CURSOR_PROMPT.md)
+- [macOS deployed testing](MACOS-TESTING.md)
