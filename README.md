@@ -230,7 +230,7 @@ This is an original design based on public feature descriptions. It contains no 
 
 ## Status
 
-Working: the guest desktop, the viewer, MCP observation and actions, approvals, Internet switch, app installs, snapshots and reset, the website project workflow, privacy modes and provider settings, local speech-to-text, and file, native-app, game, and protocol projects. Not built: a VM adapter. The [verification plan](docs/test-plan.md) lists what still needs checking before real accounts or company projects. See the [phased build plan](docs/roadmap.md) for what is finished and what remains.
+Working: the guest desktop, the viewer, MCP observation and actions, approvals, Internet switch, app installs, snapshots and reset, the website project workflow, privacy modes and provider settings, local speech-to-text, and file, native-app, game, and protocol projects. Not built: a VM adapter. Hosted provider calls need the viewer's TLS support, which was missing before 23 December 2026 and is now included. The [verification plan](docs/test-plan.md) lists what still needs checking before real accounts or company projects. See the [phased build plan](docs/roadmap.md) for what is finished and what remains.
 
 - [Feature comparison](docs/feature-comparison.md)
 - [Security architecture](docs/security-architecture.md)
