@@ -29,6 +29,8 @@ struct Workbench;
 type Outcome = Result<CallToolResult, ErrorData>;
 
 static TOKEN: OnceLock<String> = OnceLock::new();
+/// The port of the test guest this server started, when it was asked for port 0.
+static GUEST_PORT: OnceLock<u16> = OnceLock::new();
 
 fn validate_guest_token(token: String) -> Result<String, String> {
     if token.len() < 64
@@ -61,8 +63,12 @@ fn parse_guest_port(text: &str) -> Result<u16, String> {
 }
 
 fn guest_url(path: &str) -> Result<String, String> {
-    let port =
-        parse_guest_port(&env::var("WORKBENCH_GUEST_PORT").unwrap_or_else(|_| "43172".to_owned()))?;
+    let port = match GUEST_PORT.get() {
+        Some(port) => *port,
+        None => parse_guest_port(
+            &env::var("WORKBENCH_GUEST_PORT").unwrap_or_else(|_| "43172".to_owned()),
+        )?,
+    };
     Ok(format!("http://127.0.0.1:{port}{path}"))
 }
 
@@ -76,19 +82,51 @@ async fn start_embedded_guest() -> Result<Option<Child>, Box<dyn std::error::Err
         _ => random_hex(32)?,
     };
     let _ = TOKEN.set(validate_guest_token(token.clone())?);
-    let port =
-        parse_guest_port(&env::var("WORKBENCH_GUEST_PORT").unwrap_or_else(|_| "43172".to_owned()))?;
+    let requested = env::var("WORKBENCH_GUEST_PORT").unwrap_or_else(|_| "43172".to_owned());
+    // Port 0 lets the system pick a free port, so test runs never compete for one.
+    let any_port = requested == "0";
+    let mut port = if any_port {
+        0
+    } else {
+        parse_guest_port(&requested)?
+    };
+    let port_file = env::var_os("WORKBENCH_GUEST_PORT_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            env::temp_dir().join(format!("workbench-guest-port-{}", std::process::id()))
+        });
     let binary = env::current_exe()?.with_file_name("guest-agent");
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env("WORKBENCH_GUEST_TOKEN", token)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    if any_port {
+        let _ = fs::remove_file(&port_file);
+        command
+            .env("WORKBENCH_GUEST_PORT", "0")
+            .env("WORKBENCH_GUEST_PORT_FILE", &port_file);
+    }
+    let mut child = command.spawn()?;
     for _ in 0..100 {
         if child.try_wait()?.is_some() {
             return Err("The test guest stopped during startup".into());
+        }
+        if any_port && port == 0 {
+            port = fs::read_to_string(&port_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u16>().ok())
+                .unwrap_or(0);
+            if port == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+            let _ = GUEST_PORT.set(port);
+            if env::var_os("WORKBENCH_GUEST_PORT_FILE").is_none() {
+                let _ = fs::remove_file(&port_file);
+            }
         }
         if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
             return Ok(Some(child));
@@ -398,7 +436,7 @@ impl Workbench {
     }
 
     #[tool(
-        description = "Start a website project in the guest box.",
+        description = "Start a project in the guest box. kind: website (default), files, native_app, game, or protocol.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -422,7 +460,7 @@ impl Workbench {
     }
 
     #[tool(
-        description = "Study step: record a page (screenshots at three widths, structure, colours, fonts) or the person's brief as evidence. The person approves each new site.",
+        description = "Study step: record evidence. Website projects: a page (screenshots at three widths, structure, colours, fonts) or the person's brief; the person approves each new site. Files and protocol projects: a path in the guest box. Native app and game projects: an app ID, opened in the guest.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -485,6 +523,33 @@ impl Workbench {
     )]
     async fn project_export(&self, Parameters(params): Parameters<ProjectExportParams>) -> Outcome {
         call("project_export", params).await
+    }
+
+    #[tool(
+        description = "Privacy: which model the person says their AI client uses, where tool results go, and which guest data the person allows the AI to receive.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn privacy_status(&self) -> Outcome {
+        call("privacy_status", json!({})).await
+    }
+
+    #[tool(
+        description = "Turn a WAV recording in the guest box into text with local speech-to-text inside the guest. The recording is deleted afterwards unless keep_audio is true.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn voice_transcribe(
+        &self,
+        Parameters(params): Parameters<VoiceTranscribeParams>,
+    ) -> Outcome {
+        call("voice_transcribe", params).await
     }
 }
 

@@ -171,6 +171,8 @@ pub struct ProjectCreateParams {
     pub session_id: Option<String>,
     /// Short project name. Host paths and web addresses are refused.
     pub project_name: String,
+    /// website (default), files, native_app, game, or protocol.
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -193,6 +195,20 @@ pub struct ProjectInspectParams {
     pub url: Option<String>,
     /// Instead of a page: notes on what the person asked for, saved as evidence.
     pub brief: Option<String>,
+    /// For files and protocol projects: a path inside the guest box to study.
+    pub path: Option<String>,
+    /// For native_app and game projects: an app ID from workbench_capabilities.
+    pub app: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct VoiceTranscribeParams {
+    /// A WAV recording in the guest box, such as voice/note.wav.
+    pub path: String,
+    /// Keep the recording after transcription. Defaults to false, which deletes it.
+    pub keep_audio: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -252,7 +268,7 @@ pub struct ProjectExportParams {
 }
 
 /// Every tool name, in the order clients see them described.
-pub const TOOL_NAMES: [&str; 23] = [
+pub const TOOL_NAMES: [&str; 25] = [
     "workbench_status",
     "workbench_capabilities",
     "desktop_status",
@@ -276,4 +292,6 @@ pub const TOOL_NAMES: [&str; 23] = [
     "project_build",
     "project_check",
     "project_export",
+    "privacy_status",
+    "voice_transcribe",
 ];

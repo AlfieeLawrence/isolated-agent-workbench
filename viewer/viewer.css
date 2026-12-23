@@ -52,6 +52,11 @@ nav [aria-selected="true"] { color: var(--text); border-bottom-color: var(--on);
 .tab h2 { font-size: 13px; font-weight: 600; margin: 18px 0 6px; }
 .quiet { color: var(--quiet); margin: 0 0 10px; overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.field input, .field select, .field textarea, #privacy input, #privacy select, #privacy textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font: inherit; color: inherit; min-width: 0; }
+.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#privacy h2 { margin-top: 18px; }
 .row input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
 #where { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ol, ul { list-style: none; margin: 0; padding: 0; }

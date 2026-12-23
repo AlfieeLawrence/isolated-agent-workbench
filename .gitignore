@@ -10,5 +10,9 @@ Thumbs.db
 .workbench-viewer-url
 /bin/
 .workbench-apps.json
+.workbench-privacy.json
+.workbench-provider.json
+.workbench-provider-key
+.workbench-provider-log.json
 guest-box/*
 !guest-box/README.txt

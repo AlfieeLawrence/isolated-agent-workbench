@@ -173,6 +173,108 @@ for label, name in [("Apps", "viewer-apps.png"), ("Snapshots", "viewer-snapshots
     if name:
         shot(name)
 
+
+# Privacy, providers, and voice ----------------------------------------------
+browser.size(1600, 950)
+time.sleep(0.5)
+press("Privacy")
+check("the Privacy tab opens", wait("!document.getElementById('privacy').hidden"))
+check("privacy starts undeclared and standard", "not said" in (js("return document.getElementById('disclosure').textContent") or ""), js("return document.getElementById('disclosure').textContent"))
+
+
+def api(pathname, body=None):
+    return js("return (async()=>{const r=await fetch(%s,%s);return [r.status,await r.text()]})()" % (json.dumps(pathname), "undefined" if body is None else json.dumps({"method": "POST", "headers": {"content-type": "application/json"}, "body": json.dumps(body)})))
+
+
+js("document.getElementById('client-provider').value='hosted';document.getElementById('client-provider').dispatchEvent(new Event('change'));document.getElementById('client-provider-name').value='Example AI';document.getElementById('privacy-mode').value='no_images'")
+press("Save privacy choices")
+time.sleep(1)
+disclosure = tool("privacy_status").get("ok", {})
+check("saving privacy in the viewer changes what the AI is told", disclosure.get("client_provider_name") == "Example AI" and disclosure.get("privacy_mode") == "no_images", disclosure)
+check("text only reaches the AI through the viewer setting", "pictures_withheld" in tool("desktop_observe").get("ok", {}))
+js("document.getElementById('privacy-mode').value='no_content'")
+press("Save privacy choices")
+time.sleep(1)
+check("no content reaches the AI through the viewer setting", "No content" in tool("files_list").get("error", ""))
+shot("viewer-privacy.png")
+js("document.getElementById('client-provider').value='undeclared';document.getElementById('privacy-mode').value='standard'")
+press("Save privacy choices")
+time.sleep(1)
+check("standard can be restored", "ok" in tool("desktop_observe", include_image=False) and tool("privacy_status")["ok"]["privacy_mode"] == "standard")
+
+# Provider calls, against a stand-in OpenAI-compatible server on this container's loopback.
+from http.server import BaseHTTPRequestHandler, HTTPServer
+seen = []
+
+
+class Stand(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        seen.append((self.path, self.headers.get("authorization"), json.loads(body)))
+        if self.path.startswith("/redirect"):
+            self.send_response(302)
+            self.send_header("location", "http://example.com/")
+            self.end_headers()
+            return
+        out = json.dumps({"choices": [{"message": {"content": "Stand-in answer"}}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *args):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 11434), Stand)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+status, text = api("/provider/ask", {"prompt": "hello"})
+check("provider calls are off by default", status == 409 or status >= 400, text)
+status, text = api("/provider", {"calls_allowed": True, "kind": "local", "endpoint": "http://192.168.1.5:11434/v1", "model": "m"})
+check("a local provider off this computer is refused", status >= 400, text)
+status, text = api("/provider", {"calls_allowed": True, "kind": "hosted", "endpoint": "http://api.example.com/v1", "model": "m"})
+check("a hosted provider without https is refused", status >= 400, text)
+status, text = api("/provider", {"calls_allowed": True, "kind": "hosted", "endpoint": "https://127.0.0.1/v1", "model": "m"})
+check("a hosted provider on a local address is refused", status >= 400, text)
+status, text = api("/provider", {"calls_allowed": True, "kind": "local", "endpoint": "http://127.0.0.1:11434/v1", "model": "stand-in"})
+check("a local provider on this computer is accepted", status == 200, text)
+status, text = api("/provider/ask", {"prompt": "Say hello"})
+check("a prompt goes to the local provider and the answer comes back", status == 200 and "Stand-in answer" in text, text)
+check("the local provider gets the prompt and no key", seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][1] is None and seen[-1][2]["messages"][0]["content"] == "Say hello", seen[-1:] )
+status, text = api("/provider", {"calls_allowed": True, "kind": "local", "endpoint": "http://127.0.0.1:11434/redirect", "model": "stand-in"})
+before = len(seen)
+status, text = api("/provider/ask", {"prompt": "redirect me"})
+check("a provider redirect is not followed", status >= 400 and len(seen) == before + 1, text)
+status, text = api("/provider", {"calls_allowed": True, "kind": "hosted", "endpoint": "https://api.example.com/v1", "model": "hosted-model"})
+check("a hosted https provider is accepted", status == 200, text)
+status, text = api("/provider/ask", {"prompt": "hello"})
+check("a hosted provider without a key is refused before any call", status >= 400 and "key" in text, text)
+status, text = api("/provider/key", {"key": "test-key-123"})
+check("a key can be saved", status == 200 and "test-key-123" not in text, text)
+status, text = api("/provider")
+check("the saved key is never returned", "test-key-123" not in text and '"key_saved":true' in text.replace(" ", ""), text)
+status, text = api("/provider/key", {"key": "bad key\r\nX: y"})
+check("a key with header characters is refused", status >= 400, text)
+status, text = api("/provider/delete", {"what": "key"})
+check("the key can be deleted", status == 200 and '"key_saved":false' in text.replace(" ", ""), text)
+status, text = api("/provider")
+log = json.loads(text).get("log", [])
+check("the provider log records destination and bytes, not prompts", log and all("Say hello" not in json.dumps(item) for item in log) and "bytes_sent" in log[0], log[:2])
+status, text = api("/provider/delete", {"what": "all"})
+check("provider settings, key, and log can be deleted", status == 200 and json.loads(text).get("log") == [] and not json.loads(text)["config"]["calls_allowed"], text)
+server.shutdown()
+
+# Voice files
+os.makedirs("guest-box/voice/transcripts", exist_ok=True)
+open("guest-box/voice/sample.wav", "wb").write(b"RIFF")
+open("guest-box/voice/transcripts/sample.txt", "w").write("hello")
+status, text = api("/voice")
+check("voice files are listed", "voice/sample.wav" in text and "voice/transcripts/sample.txt" in text, text)
+status, text = api("/voice", {})
+check("voice files can be deleted", status == 200 and not os.path.exists("guest-box/voice"), text)
+press("Privacy")
+time.sleep(0.5)
 # Other shapes of window
 for width, height in [(1280, 720), (820, 1100), (600, 900)]:
     browser.size(width, height)

@@ -10,12 +10,15 @@ pub mod frames;
 pub mod guest_box;
 pub mod guest_ops;
 pub mod input;
+pub mod modules;
 pub mod observe;
 pub mod png;
+pub mod privacy;
 pub mod provider;
 pub mod session;
 pub mod tools;
 pub mod viewer;
+pub mod voice;
 #[cfg(unix)]
 pub mod workbench;
 #[cfg(target_os = "linux")]

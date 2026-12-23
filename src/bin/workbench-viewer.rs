@@ -36,6 +36,7 @@ use isolated_agent_workbench::{
     guest_ops::GuestOp,
     input::{GuestInputEvent, MAX_INPUT_BYTES, validate_input},
     observe::GuestSnapshot,
+    privacy::{PrivacySettings, ProviderConfig, ProviderKind},
     session::{
         AiMode, ApprovalRequest, ApprovalState, ControlCommand, SessionView, validate_packages,
     },
@@ -89,6 +90,10 @@ struct Viewer {
     stopped: AtomicBool,
     /// The person's choices, applied again whenever the guest starts.
     choices: Mutex<(AiMode, bool)>,
+    /// Provider and privacy choices, kept on this computer and applied to the guest.
+    privacy: Mutex<PrivacySettings>,
+    /// Provider calls made from this viewer. Never runs two at once.
+    provider_call: AsyncMutex<()>,
 }
 
 type Shared = Arc<Viewer>;
@@ -335,6 +340,9 @@ impl Viewer {
         let (mode, private) = *lock(&self.choices);
         self.control(&ControlCommand::Mode { mode }).await?;
         self.control(&ControlCommand::Private { on: private })
+            .await?;
+        let privacy = lock(&self.privacy).clone();
+        self.control(&ControlCommand::Privacy { settings: privacy })
             .await?;
         self.go_on().await?;
         self.running.store(true, Ordering::Release);
@@ -1239,6 +1247,352 @@ async fn build_image(root: &Path) -> Done {
     }
 }
 
+// Providers and privacy ------------------------------------------------------
+
+const PRIVACY_FILE: &str = ".workbench-privacy.json";
+const PROVIDER_FILE: &str = ".workbench-provider.json";
+const PROVIDER_KEY_FILE: &str = ".workbench-provider-key";
+const PROVIDER_LOG_FILE: &str = ".workbench-provider-log.json";
+const MAX_PROMPT_BYTES: usize = 8000;
+const MAX_PROVIDER_REPLY: usize = 256 * 1024;
+
+fn load_privacy(root: &Path) -> PrivacySettings {
+    fs::read(root.join(PRIVACY_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PrivacySettings>(&bytes).ok())
+        .and_then(|settings| settings.validate().ok())
+        .unwrap_or_default()
+}
+
+fn load_provider(root: &Path) -> ProviderConfig {
+    fs::read(root.join(PROVIDER_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ProviderConfig>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn key_saved(root: &Path) -> bool {
+    fs::metadata(root.join(PROVIDER_KEY_FILE)).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+fn provider_log(root: &Path) -> Vec<Value> {
+    fs::read(root.join(PROVIDER_LOG_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Done {
+    fs::write(path, bytes).map_err(|_| "the setting could not be saved".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn provider_view(viewer: &Viewer) -> Value {
+    let config = load_provider(&viewer.root);
+    json!({
+        "config": config,
+        "key_saved": key_saved(&viewer.root),
+        "log": provider_log(&viewer.root),
+    })
+}
+
+async fn privacy_get(State(viewer): State<Shared>) -> Response {
+    let settings = lock(&viewer.privacy).clone();
+    Json(json!({ "settings": settings, "disclosure": settings.disclosure() })).into_response()
+}
+
+async fn privacy_set(
+    State(viewer): State<Shared>,
+    Json(settings): Json<PrivacySettings>,
+) -> Response {
+    let settings = match settings.validate() {
+        Ok(settings) => settings,
+        Err(reason) => return problem(&reason),
+    };
+    let saved = serde_json::to_vec_pretty(&settings)
+        .map_err(|_| "the setting could not be saved".to_owned())
+        .and_then(|bytes| write_private(&viewer.root.join(PRIVACY_FILE), &bytes));
+    if let Err(reason) = saved {
+        return problem(&reason);
+    }
+    *lock(&viewer.privacy) = settings.clone();
+    if viewer.running.load(Ordering::Acquire) {
+        let applied = viewer
+            .control(&ControlCommand::Privacy {
+                settings: settings.clone(),
+            })
+            .await;
+        if let Err(reason) = applied {
+            return problem(&reason);
+        }
+    }
+    Json(json!({ "settings": settings, "disclosure": settings.disclosure() })).into_response()
+}
+
+async fn provider_get(State(viewer): State<Shared>) -> Response {
+    Json(provider_view(&viewer)).into_response()
+}
+
+async fn provider_set(
+    State(viewer): State<Shared>,
+    Json(config): Json<ProviderConfig>,
+) -> Response {
+    if let Err(reason) =
+        isolated_agent_workbench::privacy::parse_endpoint(config.kind, &config.endpoint)
+    {
+        return problem(&reason);
+    }
+    if !config.model.is_empty()
+        && let Err(reason) = isolated_agent_workbench::privacy::validate_model(&config.model)
+    {
+        return problem(&reason);
+    }
+    let saved = serde_json::to_vec_pretty(&config)
+        .map_err(|_| "the setting could not be saved".to_owned())
+        .and_then(|bytes| write_private(&viewer.root.join(PROVIDER_FILE), &bytes));
+    match saved {
+        Ok(()) => Json(provider_view(&viewer)).into_response(),
+        Err(reason) => problem(&reason),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyChange {
+    key: String,
+}
+
+async fn provider_key(State(viewer): State<Shared>, Json(change): Json<KeyChange>) -> Response {
+    let key = change.key.trim();
+    if let Err(reason) = isolated_agent_workbench::privacy::validate_key(key) {
+        return problem(&reason);
+    }
+    let path = viewer.root.join(PROVIDER_KEY_FILE);
+    let done = if key.is_empty() {
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("the key could not be deleted".to_owned()),
+        }
+    } else {
+        write_private(&path, key.as_bytes())
+    };
+    match done {
+        Ok(()) => Json(provider_view(&viewer)).into_response(),
+        Err(reason) => problem(&reason),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderAsk {
+    prompt: String,
+}
+
+fn log_provider_call(root: &Path, entry: Value) {
+    let mut log = provider_log(root);
+    log.push(entry);
+    while log.len() > 50 {
+        log.remove(0);
+    }
+    let _ = fs::write(
+        root.join(PROVIDER_LOG_FILE),
+        serde_json::to_vec_pretty(&log).unwrap_or_default(),
+    );
+}
+
+/// Sends one prompt the person typed to the chosen provider.
+/// The key is read here and sent only to that provider, in a header.
+async fn provider_ask(State(viewer): State<Shared>, Json(ask): Json<ProviderAsk>) -> Response {
+    let prompt = ask.prompt.trim().to_owned();
+    if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
+        return problem("Write a prompt of up to 8000 bytes.");
+    }
+    let config = load_provider(&viewer.root);
+    if !config.calls_allowed {
+        return problem("Provider calls are off. Allow them in the Privacy tab first.");
+    }
+    if config.model.is_empty() {
+        return problem("Choose a model name first.");
+    }
+    let endpoint =
+        match isolated_agent_workbench::privacy::parse_endpoint(config.kind, &config.endpoint) {
+            Ok(endpoint) => endpoint,
+            Err(reason) => return problem(&reason),
+        };
+    let Ok(_turn) = viewer.provider_call.try_lock() else {
+        return problem("A provider call is already running.");
+    };
+    let key = if config.kind == ProviderKind::Hosted {
+        fs::read_to_string(viewer.root.join(PROVIDER_KEY_FILE))
+            .ok()
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty())
+    } else {
+        None
+    };
+    if config.kind == ProviderKind::Hosted && key.is_none() {
+        return problem("Save the hosted provider's key first.");
+    }
+    let url = format!(
+        "{}://{}:{}{}/chat/completions",
+        if endpoint.https { "https" } else { "http" },
+        endpoint.host,
+        endpoint.port,
+        endpoint.path
+    );
+    let body = json!({
+        "model": config.model,
+        "messages": [{ "role": "user", "content": prompt }],
+        "stream": false,
+    });
+    let sent = serde_json::to_vec(&body).unwrap_or_default().len();
+    let started = Instant::now();
+    let destination = format!("{}:{}", endpoint.host, endpoint.port);
+    let outcome = tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|_| "the provider client could not start".to_owned())?;
+        let mut request = client.post(&url).json(&body);
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let mut response = request
+            .send()
+            .map_err(|_| "the provider could not be reached".to_owned())?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match std::io::Read::read(&mut response, &mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if bytes.len() > MAX_PROVIDER_REPLY {
+                        return Err("the provider's answer was too large".to_owned());
+                    }
+                }
+                Err(_) => return Err("the provider's answer could not be read".to_owned()),
+            }
+        }
+        Ok((status, bytes))
+    })
+    .await
+    .unwrap_or_else(|_| Err("the provider call stopped".to_owned()));
+    let took_ms = started.elapsed().as_millis() as u64;
+    let (status, bytes) = match outcome {
+        Ok(value) => value,
+        Err(reason) => {
+            log_provider_call(
+                &viewer.root,
+                json!({ "at_epoch_secs": current_epoch_secs(), "destination": destination, "kind": config.kind, "bytes_sent": sent, "bytes_received": 0, "result": reason, "took_ms": took_ms }),
+            );
+            return problem(&reason);
+        }
+    };
+    log_provider_call(
+        &viewer.root,
+        json!({ "at_epoch_secs": current_epoch_secs(), "destination": destination, "kind": config.kind, "bytes_sent": sent, "bytes_received": bytes.len(), "result": format!("HTTP {status}"), "took_ms": took_ms }),
+    );
+    if !(200..300).contains(&status) {
+        return problem(&format!("The provider answered HTTP {status}."));
+    }
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let text = answer["choices"][0]["message"]["content"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| "The provider's answer had no message text.".to_owned());
+    Json(json!({
+        "answer": text.chars().take(20_000).collect::<String>(),
+        "destination": destination,
+        "bytes_sent": sent,
+        "bytes_received": bytes.len(),
+        "took_ms": took_ms,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderDelete {
+    what: String,
+}
+
+/// Deletion controls: the saved key, the provider settings, or the call log.
+async fn provider_delete(
+    State(viewer): State<Shared>,
+    Json(delete): Json<ProviderDelete>,
+) -> Response {
+    let files: &[&str] = match delete.what.as_str() {
+        "key" => &[PROVIDER_KEY_FILE],
+        "settings" => &[PROVIDER_FILE],
+        "log" => &[PROVIDER_LOG_FILE],
+        "all" => &[PROVIDER_KEY_FILE, PROVIDER_FILE, PROVIDER_LOG_FILE],
+        _ => return problem("what must be key, settings, log, or all"),
+    };
+    for file in files {
+        match fs::remove_file(viewer.root.join(file)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return problem("that could not be deleted"),
+        }
+    }
+    Json(provider_view(&viewer)).into_response()
+}
+
+fn voice_folder(viewer: &Viewer) -> Result<PathBuf, String> {
+    isolated_agent_workbench::guest_ops::resolve(&viewer.root.join("guest-box"), "voice")
+}
+
+async fn voice_list(State(viewer): State<Shared>) -> Response {
+    let mut files = Vec::new();
+    if let Ok(dir) = voice_folder(&viewer)
+        && dir.is_dir()
+    {
+        collect_voice(&dir, "voice", &mut files);
+    }
+    Json(json!({ "files": files })).into_response()
+}
+
+fn collect_voice(dir: &Path, prefix: &str, out: &mut Vec<Value>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if meta.is_dir() {
+            collect_voice(&entry.path(), &format!("{prefix}/{name}"), out);
+        } else if meta.is_file() {
+            out.push(json!({ "path": format!("{prefix}/{name}"), "bytes": meta.len() }));
+        }
+    }
+}
+
+async fn voice_delete(State(viewer): State<Shared>) -> Response {
+    let dir = match voice_folder(&viewer) {
+        Ok(dir) => dir,
+        Err(reason) => return problem(&reason),
+    };
+    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return problem("The voice folder is a link.");
+    }
+    if dir.is_dir()
+        && let Err(_) = fs::remove_dir_all(&dir)
+    {
+        return problem("The voice files could not be deleted.");
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = env::current_dir()?;
@@ -1260,6 +1614,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
         .await
         .map_err(|_| format!("Port {port} is in use. Another viewer may be running already."))?;
+    // Port 0 means the system picked the port.
+    let port = listener
+        .local_addr()
+        .map(|address| address.port())
+        .unwrap_or(port);
     let viewer = Arc::new(Viewer {
         token: random_hex(32)?,
         port,
@@ -1273,6 +1632,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stopped: AtomicBool::new(false),
         work: AsyncMutex::new(()),
         choices: Mutex::new((AiMode::Together, false)),
+        privacy: Mutex::new(load_privacy(&root)),
+        provider_call: AsyncMutex::new(()),
     });
     if viewer.in_docker() {
         check_docker(&viewer).await?;
@@ -1323,6 +1684,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/files", get(files))
         .route("/download", get(download))
         .route("/egress.json", get(egress))
+        .route("/privacy", get(privacy_get).post(privacy_set))
+        .route("/provider", get(provider_get).post(provider_set))
+        .route("/provider/key", post(provider_key))
+        .route("/provider/ask", post(provider_ask))
+        .route("/provider/delete", post(provider_delete))
+        .route("/voice", get(voice_list).post(voice_delete))
         .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
         .merge(
             Router::new()

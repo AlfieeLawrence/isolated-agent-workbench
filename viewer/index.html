@@ -41,6 +41,7 @@
       <button role="tab" data-tab="files" aria-selected="false">Files</button>
       <button role="tab" data-tab="apps" aria-selected="false">Apps</button>
       <button role="tab" data-tab="saves" aria-selected="false">Snapshots</button>
+      <button role="tab" data-tab="privacy" aria-selected="false">Privacy</button>
     </nav>
     <div class="tab" id="activity">
       <p id="client" class="quiet"></p>
@@ -69,6 +70,68 @@
       <h2>Start again</h2>
       <p class="quiet">Reset erases the guest's home folder. Snapshots and guest-box are kept.</p>
       <button id="reset" class="danger">Reset the guest</button>
+    </div>
+    <div class="tab" id="privacy" hidden>
+      <h2>Your AI client</h2>
+      <p class="quiet">Anything a tool returns goes to your AI client, and from there to its model. Say which kind of model it uses, so the disclosure is right.</p>
+      <label class="field">Model used by your AI client
+        <select id="client-provider">
+          <option value="undeclared">Not said (treat as hosted)</option>
+          <option value="local">A local model on this computer</option>
+          <option value="hosted">A hosted model</option>
+        </select>
+      </label>
+      <label class="field">Hosted provider name, optional
+        <input id="client-provider-name" maxlength="60" autocomplete="off" spellcheck="false">
+      </label>
+      <h2>What the AI may receive</h2>
+      <label class="field">Privacy mode
+        <select id="privacy-mode">
+          <option value="standard">Standard: text and pictures</option>
+          <option value="no_images">Text only: no pictures</option>
+          <option value="no_content">No content: the AI receives nothing from the guest</option>
+        </select>
+      </label>
+      <button id="privacy-save" class="main">Save privacy choices</button>
+      <p id="disclosure" class="quiet pre"></p>
+
+      <h2>Voice</h2>
+      <p class="quiet">Record up to 60 seconds with this computer's microphone. The recording is saved as <span id="voice-name">voice/note.wav</span> in guest-box and turned into text inside the guest by a local speech model. No audio is sent anywhere else. The recording is deleted after transcription unless you ask to keep it.</p>
+      <div class="row"><button id="record">Record</button><span id="record-state" class="quiet"></span></div>
+      <p id="transcript" class="pre"></p>
+      <h2>Voice files</h2>
+      <ul id="voice-list"></ul>
+      <button id="voice-delete">Delete voice files</button>
+
+      <h2>Provider calls from this viewer</h2>
+      <p class="quiet">Optional. Send a prompt you type to one local model server on this computer, or to one approved hosted provider. Off until you allow it. The key is saved on this computer, sent only to that provider, and never shown again or given to the guest or the AI.</p>
+      <label class="check"><input type="checkbox" id="provider-allowed"> Allow provider calls</label>
+      <label class="field">Provider
+        <select id="provider-kind">
+          <option value="local">Local model on this computer</option>
+          <option value="hosted">Hosted provider (https only)</option>
+        </select>
+      </label>
+      <label class="field">Address
+        <input id="provider-endpoint" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:11434/v1">
+      </label>
+      <label class="field">Model
+        <input id="provider-model" autocomplete="off" spellcheck="false" placeholder="llama3.2">
+      </label>
+      <button id="provider-save">Save provider</button>
+      <label class="field">Hosted provider key <span id="key-state" class="quiet"></span>
+        <input id="provider-key" type="password" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row"><button id="key-save">Save key</button><button id="key-delete">Delete key</button></div>
+      <label class="field">Prompt
+        <textarea id="provider-prompt" rows="3" maxlength="8000"></textarea>
+      </label>
+      <button id="provider-ask" class="main">Send prompt</button>
+      <p id="provider-answer" class="pre"></p>
+      <h2>Provider call log</h2>
+      <p class="quiet">Destination, bytes, and result only. Prompts and answers are not logged.</p>
+      <ul id="provider-log"></ul>
+      <button id="log-delete">Delete provider settings, key, and log</button>
     </div>
   </aside>
 </main>

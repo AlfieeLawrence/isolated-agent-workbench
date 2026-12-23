@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -16,11 +16,6 @@ impl Drop for ChildGuard {
             let _ = child.wait();
         }
     }
-}
-
-async fn available_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 async fn wait_for_port(port: u16, child: &mut Child) {
@@ -42,21 +37,47 @@ async fn wait_for_port(port: u16, child: &mut Child) {
 
 #[tokio::test]
 async fn viewer_requires_token_and_serves_frames_activity_and_human_input() {
-    let guest_port = available_port().await;
+    // Both services pick their own free port, so test runs never compete for one.
+    let port_file =
+        std::env::temp_dir().join(format!("iaw-viewer-guest-port-{}", std::process::id()));
+    let _ = std::fs::remove_file(&port_file);
     let guest = Command::new(env!("CARGO_BIN_EXE_guest-agent"))
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
         .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
-        .env("WORKBENCH_GUEST_PORT", guest_port.to_string())
+        .env("WORKBENCH_GUEST_PORT", "0")
+        .env("WORKBENCH_GUEST_PORT_FILE", &port_file)
         .env("WORKBENCH_DESKTOP_MODE", "synthetic")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("start guest");
     let mut guest = ChildGuard(Some(guest));
+    let guest_port = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(port) = std::fs::read_to_string(&port_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u16>().ok())
+                .filter(|port| *port > 0)
+            {
+                let _ = std::fs::remove_file(&port_file);
+                break port;
+            }
+            assert!(
+                guest.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "guest stopped before becoming ready"
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "guest did not report its port"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
     wait_for_port(guest_port, guest.0.as_mut().unwrap()).await;
 
-    let viewer_port = available_port().await;
-    let url_dir = std::env::temp_dir().join(format!("workbench-viewer-{viewer_port}"));
+    let url_dir =
+        std::env::temp_dir().join(format!("workbench-viewer-test-{}", std::process::id()));
     std::fs::create_dir_all(&url_dir).unwrap();
     std::fs::write(
         url_dir.join(".env"),
@@ -67,7 +88,7 @@ async fn viewer_requires_token_and_serves_frames_activity_and_human_input() {
     let viewer = Command::new(env!("CARGO_BIN_EXE_workbench-viewer"))
         .current_dir(&url_dir)
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
-        .env("WORKBENCH_VIEWER_PORT", viewer_port.to_string())
+        .env("WORKBENCH_VIEWER_PORT", "0")
         .env(
             "WORKBENCH_VIEWER_GUEST_URL",
             format!("http://127.0.0.1:{guest_port}"),
@@ -77,6 +98,33 @@ async fn viewer_requires_token_and_serves_frames_activity_and_human_input() {
         .spawn()
         .expect("start viewer");
     let mut viewer = ChildGuard(Some(viewer));
+    let viewer_port = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(port) = std::fs::read_to_string(url_dir.join(".workbench-viewer-url"))
+                .ok()
+                .and_then(|text| {
+                    text.trim()
+                        .strip_prefix("http://127.0.0.1:")?
+                        .split('/')
+                        .next()?
+                        .parse::<u16>()
+                        .ok()
+                })
+            {
+                break port;
+            }
+            assert!(
+                viewer.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "viewer stopped before becoming ready"
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "viewer did not write its address"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
     wait_for_port(viewer_port, viewer.0.as_mut().unwrap()).await;
 
     let url_file = std::fs::read_to_string(url_dir.join(".workbench-viewer-url")).unwrap();

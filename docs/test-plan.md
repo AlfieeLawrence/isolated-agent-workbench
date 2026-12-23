@@ -22,12 +22,20 @@ Windows 11, Docker Desktop, x86-64.
 | Key press to updated picture | 34 ms typical |
 | `web_read` of a small public page | 1.3 to 1.8 s, was 7.5 s |
 | Upload of 100 MB, viewer and guest in one container | 80 MB/s |
+| `cargo test --locked`, after privacy, voice, and project modules | 75 passed |
+| `tests/e2e/guest.mjs`, after privacy, voice, and project modules | 115 of 115 passed |
+| `tests/ui/run.sh`, including the Privacy tab, provider, and voice checks | 46 passed, 0 failed |
+| Overlapping `cargo test --locked` runs, 8 at a time | 0 failed of 96 after the test port fix |
+| Windows viewer built after these changes, on the test PC | Started and served the page on 127.0.0.1:43173. No request without the token got in (401). No new Code Integrity block was logged |
 
 ## Not tested yet
 
+- Provider calls to a real local model server or a real hosted account. Only refusals, address checks, and a redirect were tested.
+- Dependency and image vulnerability scans, network egress inspection, MCP schema fuzzing, and an independent security review.
+
 - The viewer on macOS. It has been compiled for Apple silicon but not run there.
 - The guest image on Apple silicon.
-- The current viewer build as a Windows program. Smart App Control blocked it on the test PC, so its Docker commands were run by hand, and its page was tested as a Linux build.
+- The viewer's Docker commands (start, stop, snapshots, app installs) through the Windows viewer itself. Smart App Control blocked a newly built viewer at 11:12. The viewer built later started, but those commands have only been run by hand.
 - Each AI client. The tests use a plain MCP client. Auggie, Cursor, and GitHub Copilot in VS Code each need one run through the README test list.
 - A VM boundary. There is no VM adapter.
 

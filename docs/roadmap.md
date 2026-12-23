@@ -33,7 +33,7 @@ The goal is that the AI client, working through the workbench, can only use the 
 
 ## Phase 4 — providers and privacy modes
 
-**Status:** not started.
+**Status:** done for the Docker guest, with limits. The workbench does not choose the AI client's model. In the viewer's Privacy tab you say whether your client uses a local or hosted model, and `privacy_status` tells the AI where its results go and what it may receive. Three modes: Standard, Text only (screen and page pictures withheld), and No content (the AI gets status only). The viewer can also send a prompt you type to one local OpenAI-compatible server on this computer, or to one approved hosted provider over https to a public host. Provider calls are off until you allow them, a saved key is never shown back, redirects are not followed, and the log records destination, model, and byte counts, not prompts. Voice is local speech-to-text with whisper.cpp inside the guest: recordings in `guest-box/voice` are transcribed there, deleted afterwards unless kept, and never sent to a provider by the workbench. Limits: the workbench cannot control what the AI client itself does with results, and there is no per-task provider policy beyond these modes. Provider calls were tested against refusal cases and a redirect, not against a real hosted account.
 
 - Add one local provider and one approved hosted provider first.
 - Add provider/data disclosure, deny-egress behavior, per-task provider policy, credential injection, and deletion controls.
@@ -49,10 +49,12 @@ The goal is that the AI client, working through the workbench, can only use the 
 
 ## Phase 6 — additional project modules
 
-**Status:** not started. Offensive and reverse-engineering tools are out of scope.
+**Status:** done for files, protocol, native-app, and game projects. `project_create` takes `kind`: `website`, `files`, `native_app`, `game`, or `protocol`. Files projects study a file in the guest box (type, size, digest, and the structure of text, JSON, or CSV) without running it. Protocol projects summarise a saved text record, such as HTTP messages, and send no traffic. Native-app and game projects open an installed guest app by its app ID and save the guest screen and window list as evidence. All use the same build, check, and export steps; checks cover file presence, UTF-8, JSON, CSV columns, and HTML. Reverse engineering is refused as a kind and is out of scope. Limits: the guest image ships only a few apps, so game study needs a game installed first, and no heavy analysis tools are included.
 
 Add supported file, native-app, game, protocol, or reverse-engineering modules one at a time. Each module gets its own threat model, dependency inventory, allowed inputs, tool schema, and tests. Ghidra/other heavy tools are optional guest dependencies, not host installations.
 
 ## Verification gate
 
 Before any real account or company project: build the images from pinned sources; scan dependencies and images; inspect actual network egress; test the VM/container boundary; fuzz MCP schemas; test approval bypass and emergency stop; test cleanup/retention; run independent security review; then evaluate each supported MCP client. The output must state exactly what was tested and where provider data can travel.
+
+**Status:** not passed. Images are built from pinned base images, whisper.cpp is pinned to a release commit, and the speech model is checked by checksum. Approval bypass, stop, boundary, and retention behaviour are covered by the automated checks in the [verification plan](docs/test-plan.md). Still needed: dependency and image vulnerability scans, inspection of actual network egress, MCP schema fuzzing, an independent security review, a VM boundary, and one evaluation run for each supported client (Auggie, Cursor, GitHub Copilot in VS Code). Where provider data can travel: tool results go to the AI client and its model, which the person declares in the Privacy tab; viewer provider calls go only to the configured local or hosted endpoint, and only when allowed.

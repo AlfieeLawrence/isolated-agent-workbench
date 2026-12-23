@@ -117,6 +117,8 @@ Ask your AI client to do these, and watch them happen in the viewer:
 7. "Make a one-page site for a bakery called Crumb in a workbench project, check it, and export it."
 8. In the viewer, save a snapshot, change something, and restore it. Then install a small app from **Apps**.
 9. Press **Stop** while the AI is working. The guest must end at once.
+10. In **Privacy**, choose **Text only**, then ask what is on the screen. It should get text but no picture. Choose **No content** and ask again. It must refuse. Set **Standard** again.
+11. Record a short sentence in **Privacy**, or put a WAV file in `guest-box/voice`, and ask the AI to transcribe it. The transcript comes back, and the recording is deleted unless you kept it.
 
 The automated checks are in [Tests](#tests).
 
@@ -135,6 +137,7 @@ The automated checks are in [Tests](#tests).
 | **Files** | The `guest-box` folder. You can also drop files on the desktop |
 | **Apps** | Installs Debian apps in the guest |
 | **Snapshots** | Saves and restores the guest's home folder, or resets it |
+| **Privacy** | Says whether your AI client uses a local or hosted model, and limits what the AI receives: everything, text only, or no guest content. Also records and transcribes voice locally, lists and deletes voice files, and can send a prompt you type to one local or approved hosted model |
 
 Before you switch **Hide from AI** off, clear private text from the screen and the terminal. The switch stops the AI's tools. It can't stop a program that is already running inside the guest from reading the guest's screen or keyboard, so do not type an important password in a guest where you have run something you don't trust. Reset it first.
 
@@ -227,7 +230,7 @@ This is an original design based on public feature descriptions. It contains no 
 
 ## Status
 
-Working: the guest desktop, the viewer, MCP observation and actions, approvals, Internet switch, app installs, snapshots and reset, and the website project workflow. Not built: a VM adapter. See the [phased build plan](docs/roadmap.md) for what is finished and what remains.
+Working: the guest desktop, the viewer, MCP observation and actions, approvals, Internet switch, app installs, snapshots and reset, the website project workflow, privacy modes and provider settings, local speech-to-text, and file, native-app, game, and protocol projects. Not built: a VM adapter. The [verification plan](docs/test-plan.md) lists what still needs checking before real accounts or company projects. See the [phased build plan](docs/roadmap.md) for what is finished and what remains.
 
 - [Feature comparison](docs/feature-comparison.md)
 - [Security architecture](docs/security-architecture.md)

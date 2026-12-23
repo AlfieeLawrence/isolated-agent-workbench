@@ -200,6 +200,100 @@ for (const tool of tools) {
 control({ op: "mode", mode: "together" });
 check("bad input never breaks the server and unknown fields are refused", broke === 0 && (await call("workbench_status")).ok, tried + " calls to " + tools.length + " tools");
 
+// Privacy, providers, voice, and project modules -----------------------------
+const ctl = (command) => { try { control(command); return true; } catch { return false; } };
+let privacy = await call("privacy_status");
+check("privacy_status discloses where results go", privacy.ok && /not said/.test(privacy.json?.results_go_to), privacy.text);
+check("a privacy control command with unknown fields is refused", !ctl({ op: "privacy", settings: { client_provider: "local", client_provider_name: "", mode: "standard", extra: 1 } }));
+control({ op: "privacy", settings: { client_provider: "hosted", client_provider_name: "Example AI", mode: "no_images" } });
+privacy = await call("privacy_status");
+check("declared hosted provider is disclosed", /Example AI/.test(privacy.json?.results_go_to) && privacy.json?.privacy_mode === "no_images", privacy.text);
+let picture = await call("desktop_observe");
+check("text only: the screen picture is withheld", picture.ok && !picture.image && /pictures/.test(picture.json?.pictures_withheld ?? ""), picture.text);
+const textOnly = await call("terminal_read");
+check("text only: terminal text is still returned", textOnly.ok);
+control({ op: "privacy", settings: { client_provider: "local", client_provider_name: "", mode: "no_content" } });
+for (const [tool, args] of [["desktop_observe", {}], ["terminal_read", {}], ["files_list", {}], ["files_read", { path: "README.txt" }], ["project_status", {}], ["voice_transcribe", { path: "voice/none.wav" }]])
+  check("no content: " + tool + " is refused", /No content/.test((await call(tool, args)).text));
+check("no content: status still works", (await call("desktop_status")).ok && (await call("privacy_status")).json?.client_provider === "local");
+check("no content: the AI can still pause itself", (await call("desktop_stop")).ok);
+control({ op: "mode", mode: "together" });
+control({ op: "privacy", settings: { client_provider: "undeclared", client_provider_name: "", mode: "standard" } });
+picture = await call("desktop_observe");
+check("standard: pictures are returned again", picture.ok && picture.image);
+
+// Voice
+const caps = await call("workbench_capabilities");
+check("local speech-to-text is installed", caps.json?.local_speech_to_text === true);
+// A recording made with Windows speech synthesis: "Open the terminal and list the files in the workspace."
+fs.mkdirSync(path.join(root, "guest-box/voice"), { recursive: true });
+for (const name of ["e2e.wav", "keep.wav", "hidden.wav"]) fs.copyFileSync(path.join(root, "tests/fixtures/speech-en.wav"), path.join(root, "guest-box/voice", name));
+const haveVoice = fs.existsSync(path.join(root, "guest-box/voice/e2e.wav"));
+let voice = await call("voice_transcribe", { path: "voice/e2e.wav" });
+check("local speech-to-text transcribes a recording", haveVoice && voice.ok && /terminal/.test(voice.json?.transcript) && /workspace/.test(voice.json?.transcript), voice.text + " " + voice.json?.took_ms + " ms");
+check("the recording is deleted after transcription", voice.json?.audio_deleted === true && !fs.existsSync(path.join(root, "guest-box/voice/e2e.wav")));
+check("the transcript is saved in guest-box/voice/transcripts", fs.existsSync(path.join(root, "guest-box", voice.json?.transcript_file ?? "none")));
+voice = await call("voice_transcribe", { path: "voice/keep.wav", keep_audio: true });
+check("keep_audio keeps the recording", voice.ok && voice.json?.audio_deleted === false && fs.existsSync(path.join(root, "guest-box/voice/keep.wav")), voice.text);
+for (const bad of ["../etc/passwd", "/etc/hostname", "README.txt", "voice/missing.wav"])
+  check("voice_transcribe refuses " + bad, !(await call("voice_transcribe", { path: bad })).ok);
+fs.writeFileSync(path.join(root, "guest-box/voice/fake.wav"), "not audio at all");
+check("voice_transcribe refuses a file that is not WAV", /not a WAV/.test((await call("voice_transcribe", { path: "voice/fake.wav" })).text));
+control({ op: "private", on: true });
+check("Hide from AI stops voice_transcribe", /hidden/.test((await call("voice_transcribe", { path: "voice/hidden.wav" })).text) && fs.existsSync(path.join(root, "guest-box/voice/hidden.wav")));
+control({ op: "private", on: false });
+control({ op: "mode", mode: "ask_first" });
+let askedVoice = call("voice_transcribe", { path: "voice/hidden.wav" });
+await decide(false);
+check("Asks first: a declined transcription does not run or delete", /said no/.test((await askedVoice).text) && fs.existsSync(path.join(root, "guest-box/voice/hidden.wav")));
+control({ op: "mode", mode: "together" });
+
+// Project modules
+fs.mkdirSync(path.join(root, "guest-box/workspace"), { recursive: true });
+fs.writeFileSync(path.join(root, "guest-box/workspace/people.csv"), "name,city\nAda,London\nGrace,New York\n");
+fs.writeFileSync(path.join(root, "guest-box/workspace/data.json"), JSON.stringify({ title: "Demo", items: [1, 2] }));
+fs.writeFileSync(path.join(root, "guest-box/workspace/http.log"), "GET /index.html HTTP/1.1\r\nHost: example.test\r\nAccept: text/html\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nPOST /login HTTP/1.1\r\nHost: example.test\r\n\r\nHTTP/1.1 403 Forbidden\r\n\r\n");
+check("an unknown project kind is refused", !(await call("project_create", { project_name: "Bad kind", kind: "reverse_engineering" })).ok);
+const filesProject = await call("project_create", { project_name: "Files check", kind: "files" });
+const fw = filesProject.json?.workspace_id;
+check("a files project can be created", filesProject.ok && filesProject.json?.kind === "files", filesProject.text);
+check("a files project refuses web addresses", !(await call("project_inspect", { workspace_id: fw, url: "https://example.com" })).ok);
+check("build before evidence is refused", !(await call("project_build", { workspace_id: fw, files: [{ path: "summary.md", content: "x" }] })).ok);
+let study = await call("project_inspect", { workspace_id: fw, path: "workspace/people.csv" });
+check("files: a CSV is studied", study.ok && study.json?.observed?.kind === "csv text" && study.json?.observed?.text?.csv?.rows === 2, study.text);
+study = await call("project_inspect", { workspace_id: fw, path: "workspace/data.json" });
+check("files: JSON keys are studied", study.ok && JSON.stringify(study.json?.observed?.text?.json?.keys) === JSON.stringify(["items", "title"]), study.text);
+for (const bad of ["../compose.yaml", "/etc/passwd"]) check("files: refuses the path " + bad, !(await call("project_inspect", { workspace_id: fw, path: bad })).ok);
+await run("ln -sfn /etc ~/box/workspace/outlink");
+check("files: refuses a link out of the box", !(await call("project_inspect", { workspace_id: fw, path: "workspace/outlink/passwd" })).ok);
+await run("rm -f ~/box/workspace/outlink");
+let built = await call("project_build", { workspace_id: fw, files: [{ path: "summary.json", content: "{\"rows\": 2}" }, { path: "bad.csv", content: "a,b\n1,2,3\n" }] });
+check("files: output can be written", built.ok, built.text);
+let checked = await call("project_check", { workspace_id: fw });
+check("files: checks fail on a CSV with uneven rows", checked.ok && checked.json?.passed === false && JSON.stringify(checked.json?.checks).includes("csv bad.csv"), checked.text);
+await call("project_build", { workspace_id: fw, files: [{ path: "bad.csv", content: "a,b\n1,2\n" }] });
+checked = await call("project_check", { workspace_id: fw });
+check("files: checks pass once the output is valid", checked.ok && checked.json?.passed === true && checked.json?.stage === "completed", checked.text);
+const exported = await call("project_export", { workspace_id: fw });
+check("files: export writes a zip in guest-box/exports", exported.ok && fs.existsSync(path.join(root, "guest-box", exported.json?.export?.path ?? "none")), exported.text);
+
+const proto = await call("project_create", { project_name: "Protocol record", kind: "protocol" });
+const pw = proto.json?.workspace_id;
+study = await call("project_inspect", { workspace_id: pw, path: "workspace/http.log" });
+const kinds = JSON.stringify(study.json?.observed?.message_kinds ?? []);
+check("protocol: HTTP messages are summarised", study.ok && study.json?.observed?.format === "http messages" && /request GET/.test(kinds) && /response 403/.test(kinds) && /host/.test(JSON.stringify(study.json?.observed?.http_headers)), study.text);
+
+const app = await call("project_create", { project_name: "Editor study", kind: "native_app" });
+const aw = app.json?.workspace_id;
+check("native app: refuses a path", !(await call("project_inspect", { workspace_id: aw, path: "workspace/data.json" })).ok);
+check("native app: refuses an app that is not installed", !(await call("project_inspect", { workspace_id: aw, app: "no-such-app" })).ok);
+study = await call("project_inspect", { workspace_id: aw, app: "org.xfce.mousepad" }, "module-native-app.png");
+check("native app: opening an installed app records the guest screen", study.ok && study.image && /mousepad/.test(study.json?.observed?.app ?? ""), study.text);
+check("native app: evidence is saved in inspected_targets", fs.existsSync(path.join(root, "guest-box", study.json?.project?.evidence_folder ?? "none", "study-1.png")));
+const game = await call("project_create", { project_name: "Game study", kind: "game" });
+check("a game project can be created", game.ok && game.json?.kind === "game", game.text);
+check("project kinds are listed in capabilities", JSON.stringify((await call("workbench_capabilities")).json?.project_kinds ?? []).includes("protocol"));
+
 mcp.close();
 console.log("\n" + (count - failed) + " of " + count + " passed");
 process.exit(failed ? 1 : 0);

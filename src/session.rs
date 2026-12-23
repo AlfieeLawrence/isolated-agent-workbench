@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::privacy::PrivacySettings;
+
 use crate::broker::sha256_hex;
 
 pub const MAX_EVENTS: usize = 60;
@@ -167,6 +169,8 @@ pub struct SessionView {
     pub approvals: Vec<ApprovalItem>,
     pub events: Vec<ActivityEvent>,
     pub projects: Vec<ProjectSummary>,
+    #[serde(default)]
+    pub privacy: PrivacySettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +192,10 @@ pub enum ControlCommand {
         ok: bool,
         note: String,
     },
+    /// The person's provider and privacy choices.
+    Privacy {
+        settings: PrivacySettings,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -200,6 +208,7 @@ pub struct SessionState {
     approvals: VecDeque<ApprovalItem>,
     events: VecDeque<ActivityEvent>,
     next_id: u64,
+    pub privacy: PrivacySettings,
 }
 
 impl SessionState {
@@ -319,6 +328,10 @@ impl SessionState {
             }
             ControlCommand::Private { on } => {
                 self.private = on;
+                Ok(())
+            }
+            ControlCommand::Privacy { settings } => {
+                self.privacy = settings.validate()?;
                 Ok(())
             }
             ControlCommand::Decide {

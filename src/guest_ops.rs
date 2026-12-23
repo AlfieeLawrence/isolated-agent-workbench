@@ -70,6 +70,27 @@ pub enum GuestOp {
         source: String,
         target: String,
     },
+    /// Local speech-to-text of a WAV file in the guest box.
+    Transcribe {
+        path: String,
+        keep_audio: bool,
+    },
+    /// Deletes recordings and transcripts in guest-box/voice.
+    VoiceDelete,
+    /// Lists recordings and transcripts in guest-box/voice.
+    VoiceList,
+    /// Describes a file in the guest box for a file project, without running it.
+    InspectFile {
+        path: String,
+    },
+    /// Summarises a saved protocol record in the guest box.
+    InspectProtocol {
+        path: String,
+    },
+    /// Checks a project's output files for a non-website project.
+    CheckFiles {
+        folder: String,
+    },
 }
 
 pub fn box_root() -> PathBuf {
@@ -136,6 +157,14 @@ pub fn run(op: GuestOp) -> Result<Value, String> {
         }
         GuestOp::Page { request } => page(&request),
         GuestOp::Zip { source, target } => zip(&root, &source, &target),
+        GuestOp::Transcribe { path, keep_audio } => {
+            crate::voice::transcribe(&root, &path, keep_audio)
+        }
+        GuestOp::VoiceDelete => crate::voice::delete_all(&root),
+        GuestOp::VoiceList => crate::voice::list(&root),
+        GuestOp::InspectFile { path } => crate::modules::inspect_file(&root, &path),
+        GuestOp::InspectProtocol { path } => crate::modules::inspect_protocol(&root, &path),
+        GuestOp::CheckFiles { folder } => crate::modules::check_files(&root, &folder),
     }
 }
 

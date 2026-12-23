@@ -109,8 +109,10 @@ mod guest {
             return Err("WORKBENCH_GUEST_BIND must be a loopback address".to_owned());
         }
         match port_raw.parse::<u16>() {
-            Ok(port) if port > 0 => Ok(SocketAddr::new(ip, port)),
-            _ => Err("WORKBENCH_GUEST_PORT must be between 1 and 65535".to_owned()),
+            // Port 0 lets the system pick a free port. Tests use it so that two
+            // test runs never compete for the same port.
+            Ok(port) if port > 0 || port_raw == "0" => Ok(SocketAddr::new(ip, port)),
+            _ => Err("WORKBENCH_GUEST_PORT must be between 0 and 65535".to_owned()),
         }
     }
 
@@ -246,6 +248,11 @@ mod guest {
             .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
             .with_state(app);
         let listener = TcpListener::bind(address).await?;
+        // When asked, record the port actually in use, so a caller that asked
+        // for port 0 can find it.
+        if let Some(path) = env::var_os("WORKBENCH_GUEST_PORT_FILE") {
+            fs::write(path, listener.local_addr()?.port().to_string())?;
+        }
         axum::serve(listener, router)
             .with_graceful_shutdown(async {
                 let mut stop =
@@ -540,7 +547,9 @@ mod guest {
         fn binds_only_to_loopback_and_needs_a_strong_token() {
             assert!(parse_loopback_bind("127.0.0.1", "43172").is_ok());
             assert!(parse_loopback_bind("0.0.0.0", "43172").is_err());
-            assert!(parse_loopback_bind("127.0.0.1", "0").is_err());
+            assert!(parse_loopback_bind("127.0.0.1", "0").is_ok());
+            assert!(parse_loopback_bind("127.0.0.1", "00").is_err());
+            assert!(parse_loopback_bind("127.0.0.1", "70000").is_err());
             assert!(validate_token("short").is_err());
             assert!(validate_token(&"a".repeat(64)).is_ok());
             assert!(validate_token(&format!("{} ", "a".repeat(64))).is_err());

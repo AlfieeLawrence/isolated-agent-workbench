@@ -26,9 +26,56 @@ impl Drop for ChildGuard {
     }
 }
 
-async fn available_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+static PORT_FILES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn port_file(label: &str) -> std::path::PathBuf {
+    let n = PORT_FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!("iaw-{label}-port-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    file
+}
+
+/// Starts a guest on a port the system picks, and reads back the port it got.
+/// Picking a free port in the test and handing it over later let another test
+/// take that port in between, which made these tests fail now and then.
+fn spawn_guest_on_any_port() -> (Child, std::path::PathBuf) {
+    let file = port_file("guest");
+    let child = Command::new(env!("CARGO_BIN_EXE_guest-agent"))
+        .env("WORKBENCH_GUEST_TOKEN", TOKEN)
+        .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
+        .env("WORKBENCH_GUEST_PORT", "0")
+        .env("WORKBENCH_GUEST_PORT_FILE", &file)
+        .env("WORKBENCH_DESKTOP_MODE", "synthetic")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start guest status service");
+    (child, file)
+}
+
+async fn read_port(file: &std::path::Path, child: Option<&mut Child>) -> u16 {
+    let mut child = child;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file)
+            && let Ok(port) = text.trim().parse::<u16>()
+            && port > 0
+        {
+            let _ = std::fs::remove_file(file);
+            return port;
+        }
+        if let Some(child) = child.as_deref_mut() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "guest service stopped before becoming ready"
+            );
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "guest service did not report its port"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 async fn wait_for_guest(port: u16, child: &mut Child) {
@@ -60,17 +107,9 @@ fn first_text_block(blocks: &[ContentBlock]) -> String {
 
 #[tokio::test]
 async fn stdio_mcp_lists_guest_tools_and_no_host_tools() {
-    let port = available_port().await;
-    let guest = Command::new(env!("CARGO_BIN_EXE_guest-agent"))
-        .env("WORKBENCH_GUEST_TOKEN", TOKEN)
-        .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
-        .env("WORKBENCH_GUEST_PORT", port.to_string())
-        .env("WORKBENCH_DESKTOP_MODE", "synthetic")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start guest status service");
+    let (guest, port_file) = spawn_guest_on_any_port();
     let mut guest = ChildGuard(Some(guest));
+    let port = read_port(&port_file, guest.0.as_mut()).await;
     wait_for_guest(port, guest.0.as_mut().unwrap()).await;
 
     let unauthorized = reqwest::get(format!("http://127.0.0.1:{port}/v1/status"))
@@ -116,15 +155,17 @@ async fn stdio_mcp_lists_guest_tools_and_no_host_tools() {
 
 #[tokio::test]
 async fn stdio_mcp_can_start_its_guest_over_container_loopback() {
-    let port = available_port().await;
+    let started_port_file = port_file("mcp");
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_workbench-mcp"));
     command
         .env("WORKBENCH_GUEST_AUTOSTART", "1")
         .env("WORKBENCH_DESKTOP_MODE", "synthetic")
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
         .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
-        .env("WORKBENCH_GUEST_PORT", port.to_string());
+        .env("WORKBENCH_GUEST_PORT", "0")
+        .env("WORKBENCH_GUEST_PORT_FILE", &started_port_file);
     let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let port = read_port(&started_port_file, None).await;
 
     let status = client
         .peer()
@@ -264,17 +305,9 @@ async fn start_mcp_with_guest() -> (
     ChildGuard,
     rmcp::service::RunningService<rmcp::RoleClient, ()>,
 ) {
-    let port = available_port().await;
-    let guest = Command::new(env!("CARGO_BIN_EXE_guest-agent"))
-        .env("WORKBENCH_GUEST_TOKEN", TOKEN)
-        .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
-        .env("WORKBENCH_GUEST_PORT", port.to_string())
-        .env("WORKBENCH_DESKTOP_MODE", "synthetic")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start guest status service");
+    let (guest, port_file) = spawn_guest_on_any_port();
     let mut guest = ChildGuard(Some(guest));
+    let port = read_port(&port_file, guest.0.as_mut()).await;
     wait_for_guest(port, guest.0.as_mut().unwrap()).await;
 
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_workbench-mcp"));

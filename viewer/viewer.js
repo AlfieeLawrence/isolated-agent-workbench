@@ -198,7 +198,7 @@ function drawAsks() {
     return card;
   }));
 }
-const did = { desktop_observe: "Looked at the screen", desktop_execute: "Used the desktop", desktop_open: "Opened", desktop_stop: "Paused itself", terminal_run: "Ran", terminal_read: "Read the terminal", terminal_keys: "Pressed in the terminal", files_list: "Listed files", files_read: "Read a file", files_write: "Wrote a file", web_read: "Read a page", approval_request: "Asked you", approval_status: "Checked for your answer", project_create: "Started a project", project_inspect: "Studied a site", project_decision: "Project decision", project_build: "Wrote project files", project_check: "Checked the project", project_export: "Prepared the handoff" };
+const did = { desktop_observe: "Looked at the screen", desktop_execute: "Used the desktop", desktop_open: "Opened", desktop_stop: "Paused itself", terminal_run: "Ran", terminal_read: "Read the terminal", terminal_keys: "Pressed in the terminal", files_list: "Listed files", files_read: "Read a file", files_write: "Wrote a file", web_read: "Read a page", approval_request: "Asked you", approval_status: "Checked for your answer", project_create: "Started a project", project_inspect: "Studied a site", project_decision: "Project decision", project_build: "Wrote project files", project_check: "Checked the project", project_export: "Prepared the handoff", privacy_status: "Checked privacy", voice_transcribe: "Transcribed a recording" };
 function drawEvents() {
   const key = session.events.length + ":" + (session.events.at(-1)?.at_ms ?? 0) + JSON.stringify(session.projects);
   if (key === shownEvents) return;
@@ -334,7 +334,7 @@ new ResizeObserver(([{ contentRect: room }]) => {
 }).observe($("stage"));
 
 // Panel --------------------------------------------------------------------
-const tabs = { activity: readSites, files: readFiles, apps: readApps, saves: readSaves };
+const tabs = { activity: readSites, files: readFiles, apps: readApps, saves: readSaves, privacy: readPrivacy };
 for (const node of document.querySelectorAll("[data-tab]")) {
   node.addEventListener("click", () => {
     tab = node.dataset.tab;
@@ -455,6 +455,171 @@ $("save-form").addEventListener("submit", async (event) => {
   readSaves();
 });
 twice($("reset"), "Erase the guest's home folder?", () => act("/reset", {}, "The guest is reset. Reconnect the MCP server in your AI client."));
+
+// Privacy, providers, and voice ---------------------------------------------
+async function readPrivacy() {
+  try {
+    const { settings, disclosure } = await call("/privacy");
+    $("client-provider").value = settings.client_provider;
+    $("client-provider-name").value = settings.client_provider_name;
+    $("client-provider-name").disabled = settings.client_provider !== "hosted";
+    $("privacy-mode").value = settings.mode;
+    const lines = [
+      "Results go to " + disclosure.results_go_to + ".",
+      "Sent: " + (disclosure.data_sent.length ? disclosure.data_sent.join(", ") : "nothing") + ".",
+      "Withheld: " + (disclosure.data_withheld.length ? disclosure.data_withheld.join(", ") : "nothing") + ".",
+      disclosure.audio,
+    ];
+    $("disclosure").textContent = lines.join("\n");
+  } catch (error) { $("disclosure").textContent = error.message; }
+  readProvider();
+  readVoice();
+}
+$("client-provider").addEventListener("change", () => {
+  $("client-provider-name").disabled = $("client-provider").value !== "hosted";
+});
+$("privacy-save").addEventListener("click", async () => {
+  try {
+    await call("/privacy", {
+      client_provider: $("client-provider").value,
+      client_provider_name: $("client-provider-name").value,
+      mode: $("privacy-mode").value,
+    });
+    toast("Privacy choices saved.");
+  } catch (error) { toast(error.message); }
+  readPrivacy();
+});
+async function readProvider() {
+  const data = await call("/provider").catch(() => null);
+  if (!data) return;
+  const config = data.config;
+  $("provider-allowed").checked = !!config.calls_allowed;
+  $("provider-kind").value = config.kind;
+  $("provider-endpoint").value = config.endpoint;
+  $("provider-model").value = config.model;
+  $("key-state").textContent = data.key_saved ? "(saved)" : "(none saved)";
+  const log = data.log || [];
+  $("provider-log").replaceChildren(...(log.length ? [...log].reverse().map((item) => {
+    const row = make("li", item.destination + "  " + item.result);
+    row.append(make("small", new Date(item.at_epoch_secs * 1000).toLocaleString("en-GB") + "  sent " + size(item.bytes_sent) + ", received " + size(item.bytes_received)));
+    return row;
+  }) : [make("li", "No provider calls yet.", "empty")]));
+}
+$("provider-save").addEventListener("click", async () => {
+  try {
+    await call("/provider", {
+      calls_allowed: $("provider-allowed").checked,
+      kind: $("provider-kind").value,
+      endpoint: $("provider-endpoint").value.trim(),
+      model: $("provider-model").value.trim(),
+    });
+    toast("Provider saved.");
+  } catch (error) { toast(error.message); }
+  readProvider();
+});
+$("key-save").addEventListener("click", async () => {
+  const key = $("provider-key").value.trim();
+  if (!key) { toast("Type the key first."); return; }
+  try { await call("/provider/key", { key }); toast("Key saved."); } catch (error) { toast(error.message); }
+  $("provider-key").value = "";
+  readProvider();
+});
+$("key-delete").addEventListener("click", async () => {
+  try { await call("/provider/delete", { what: "key" }); toast("Key deleted."); } catch (error) { toast(error.message); }
+  readProvider();
+});
+twice($("log-delete"), "Delete them?", async () => {
+  try { await call("/provider/delete", { what: "all" }); toast("Provider settings, key, and log deleted."); } catch (error) { toast(error.message); }
+  readProvider();
+});
+$("provider-ask").addEventListener("click", async () => {
+  const prompt = $("provider-prompt").value.trim();
+  if (!prompt) { toast("Write a prompt first."); return; }
+  $("provider-ask").disabled = true;
+  $("provider-answer").textContent = "Waiting for the provider…";
+  try {
+    const reply = await call("/provider/ask", { prompt });
+    $("provider-answer").textContent = reply.answer;
+  } catch (error) { $("provider-answer").textContent = error.message; }
+  $("provider-ask").disabled = false;
+  readProvider();
+});
+
+async function readVoice() {
+  const { files } = await call("/voice").catch(() => ({ files: [] }));
+  $("voice-list").replaceChildren(...(files.length ? files.map((file) => {
+    const row = make("li", file.path);
+    row.append(make("small", size(file.bytes)));
+    return row;
+  }) : [make("li", "No voice files.", "empty")]));
+}
+twice($("voice-delete"), "Delete them?", async () => {
+  try { await call("/voice", {}); toast("Voice files deleted."); } catch (error) { toast(error.message); }
+  $("transcript").textContent = "";
+  readVoice();
+});
+
+let recorder = null;
+function wavFromBuffer(buffer) {
+  // Mono 16-bit PCM at 16 kHz, which the local speech model reads.
+  const rate = 16000;
+  const source = buffer.getChannelData(0);
+  const ratio = buffer.sampleRate / rate;
+  const length = Math.floor(source.length / ratio);
+  const out = new DataView(new ArrayBuffer(44 + length * 2));
+  const text = (at, value) => { for (let i = 0; i < value.length; i++) out.setUint8(at + i, value.charCodeAt(i)); };
+  text(0, "RIFF"); out.setUint32(4, 36 + length * 2, true); text(8, "WAVE");
+  text(12, "fmt "); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  text(36, "data"); out.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) {
+    const start = Math.floor(i * ratio), end = Math.min(source.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += source[j];
+    const sample = Math.max(-1, Math.min(1, end > start ? sum / (end - start) : source[start] || 0));
+    out.setInt16(44 + i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+  }
+  return new Blob([out.buffer], { type: "audio/wav" });
+}
+async function finishRecording(chunks, type) {
+  $("record-state").textContent = "Saving…";
+  try {
+    const context = new AudioContext();
+    const decoded = await context.decodeAudioData(await new Blob(chunks, { type }).arrayBuffer());
+    await context.close();
+    const name = "voice/note-" + new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-") + ".wav";
+    const reply = await fetch("/upload?path=" + encodeURIComponent(name), { method: "POST", body: wavFromBuffer(decoded) });
+    if (!reply.ok) throw new Error("The recording could not be saved.");
+    $("voice-name").textContent = name;
+    $("record-state").textContent = "Saved " + name + ". Ask the AI to transcribe it with voice_transcribe.";
+  } catch (error) {
+    $("record-state").textContent = error.message || "The recording could not be saved.";
+  }
+  $("record").textContent = "Record";
+  recorder = null;
+  readVoice();
+}
+$("record").addEventListener("click", async () => {
+  if (recorder) { recorder.stop(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    $("record-state").textContent = "This browser cannot record audio here.";
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const media = new MediaRecorder(stream);
+    const chunks = [];
+    media.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    media.onstop = () => { stream.getTracks().forEach((track) => track.stop()); finishRecording(chunks, media.mimeType); };
+    media.start();
+    recorder = media;
+    $("record").textContent = "Stop recording";
+    $("record-state").textContent = "Recording…";
+    setTimeout(() => { if (recorder === media && media.state === "recording") media.stop(); }, 60000);
+  } catch (error) {
+    $("record-state").textContent = "The microphone is not available: " + error.message;
+  }
+});
 
 readHost();
 setInterval(readHost, 2500);

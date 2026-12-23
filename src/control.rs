@@ -67,6 +67,13 @@ pub struct Project {
     pub name: String,
     pub folder: String,
     pub craft: CraftSession,
+    /// website, files, native_app, game, or protocol. Older projects are websites.
+    #[serde(default = "website")]
+    pub kind: String,
+}
+
+fn website() -> String {
+    "website".to_owned()
 }
 
 #[derive(Debug)]
@@ -156,6 +163,7 @@ impl ControlPlane {
                 name,
                 folder,
                 craft,
+                kind: "website".to_owned(),
             },
         );
         Ok(id)
@@ -189,6 +197,7 @@ impl ControlPlane {
         Ok(json!({
             "workspace_id": id,
             "project_name": project.name,
+            "kind": project.kind,
             "stage": craft.stage(),
             "guest_box_folder": project.folder,
             "evidence_folder": format!("{}/{INSPECTED_TARGETS_DIR}", project.folder),
