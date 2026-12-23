@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Editor
+Comment=Edit text files in the guest
+Exec=mousepad %F
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;
+StartupNotify=false

@@ -246,7 +246,7 @@ pub fn validate_workspace_relative_path(raw: &str) -> Result<String, CraftError>
 }
 
 /// Enforces strict directory separation between `inspected_targets/` and `output/`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceLayout {
     pub workspace_id: String,
 }
@@ -297,7 +297,8 @@ impl WorkspaceLayout {
 }
 
 /// Evidence-backed Study -> Build -> Check state machine for a disposable guest workspace.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CraftSession {
     layout: WorkspaceLayout,
     target: CraftTarget,
@@ -501,8 +502,27 @@ impl CraftSession {
         }
         artifact.provenance.validate()?;
         artifact.relative_path = self.layout.output_path(&artifact.relative_path)?;
-        self.output_paths.insert(artifact.relative_path.clone());
+        if !self.output_paths.insert(artifact.relative_path.clone()) {
+            self.output_artifacts
+                .retain(|kept| kept.relative_path != artifact.relative_path);
+        }
         self.output_artifacts.push(artifact);
+        Ok(())
+    }
+
+    /// Goes back to Study or Build so evidence, fixes, or changes can be added.
+    /// Earlier check results no longer count.
+    pub fn reopen(&mut self, stage: CraftStage) -> Result<(), CraftError> {
+        if !matches!(stage, CraftStage::Study | CraftStage::Build)
+            || (stage == CraftStage::Build && self.stage == CraftStage::Study)
+        {
+            return Err(CraftError::InvalidStageTransition {
+                current: self.stage,
+                operation: "reopen",
+            });
+        }
+        self.stage = stage;
+        self.checks.clear();
         Ok(())
     }
 

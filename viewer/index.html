@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guest desktop</title>
+<link rel="stylesheet" href="/viewer.css">
+</head>
+<body>
+<header>
+  <div class="status" role="status"><i id="dot"></i><span id="state">Connecting</span></div>
+  <div class="group" role="radiogroup" aria-label="How the AI works in the guest">
+    <span class="label">AI</span>
+    <button data-mode="together" role="radio" aria-checked="false" title="The AI works in the guest alongside you">Works with me</button>
+    <button data-mode="ask_first" role="radio" aria-checked="false" title="Every action waits for your approval">Asks first</button>
+    <button data-mode="paused" role="radio" aria-checked="false" title="The AI cannot act until you change this">Paused</button>
+  </div>
+  <button id="private" class="toggle" aria-pressed="false" title="The AI cannot see or use the guest while this is on. Use it for passwords and codes.">Hide from AI</button>
+  <button id="internet" class="toggle" aria-pressed="false" title="Public websites only. Your computer and local network are always out of reach.">Internet</button>
+  <span class="space"></span>
+  <button id="copy" title="Copy the guest's clipboard to this computer">Copy out</button>
+  <button id="picture" title="Save a picture of the guest screen">Screenshot</button>
+  <button id="full" title="Full screen">Full screen</button>
+  <button id="panel-toggle" aria-expanded="true" aria-controls="panel">Panel</button>
+  <button id="stop" class="danger" title="End everything running in the guest now">Stop</button>
+</header>
+<main>
+  <section id="stage">
+    <div id="fit">
+      <canvas id="screen" width="1280" height="800" tabindex="0" aria-label="Guest desktop. Click it to send your keyboard and mouse to the guest."></canvas>
+      <div id="pointer" hidden><svg viewBox="0 0 16 20" width="16" height="20" aria-hidden="true"><path d="M1 1v15l4-4 3 7 3-1-3-7h6z"/></svg><b>AI</b></div>
+    </div>
+    <div id="asks" aria-live="polite"></div>
+    <div id="cover" hidden><h1 id="cover-title"></h1><p id="cover-text"></p><button id="start" class="main">Start the guest</button></div>
+    <div id="drop" hidden>Drop to put it in the guest-box folder</div>
+    <div id="toast" role="status" hidden></div>
+  </section>
+  <aside id="panel">
+    <nav role="tablist">
+      <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
+      <button role="tab" data-tab="files" aria-selected="false">Files</button>
+      <button role="tab" data-tab="apps" aria-selected="false">Apps</button>
+      <button role="tab" data-tab="saves" aria-selected="false">Snapshots</button>
+    </nav>
+    <div class="tab" id="activity">
+      <p id="client" class="quiet"></p>
+      <div id="projects"></div>
+      <h2>What the AI did</h2>
+      <ol id="events"></ol>
+      <div id="sites-wrap" hidden><h2>Sites the guest contacted</h2><ul id="sites"></ul></div>
+    </div>
+    <div class="tab" id="files" hidden>
+      <p class="quiet">This is the only folder shared with your computer: <span id="box"></span></p>
+      <div class="row"><button id="up" title="Up one folder">Up</button><span id="where">guest-box</span><button id="add">Add files</button><input id="pick" type="file" multiple hidden></div>
+      <ul id="list"></ul>
+    </div>
+    <div class="tab" id="apps" hidden>
+      <p class="quiet">Apps come from Debian and stay in the guest. Installing one restarts the guest desktop, so save your work first.</p>
+      <form class="row" id="app-form"><input id="app-name" placeholder="Package name, such as gimp" aria-label="Package name" autocomplete="off" spellcheck="false"><button>Install</button></form>
+      <h2>Installed by you</h2>
+      <ul id="app-list"></ul>
+      <h2>Suggestions</h2>
+      <ul id="app-ideas"></ul>
+    </div>
+    <div class="tab" id="saves" hidden>
+      <p class="quiet">A snapshot keeps the guest's home folder: browser sign-ins, settings, and projects. It does not include guest-box. Each step restarts the guest desktop.</p>
+      <form class="row" id="save-form"><input id="save-name" placeholder="Name, such as before-login" aria-label="Snapshot name" autocomplete="off" spellcheck="false" maxlength="40"><button>Save</button></form>
+      <ul id="save-list"></ul>
+      <h2>Start again</h2>
+      <p class="quiet">Reset erases the guest's home folder. Snapshots and guest-box are kept.</p>
+      <button id="reset" class="danger">Reset the guest</button>
+    </div>
+  </aside>
+</main>
+<script src="/viewer.js"></script>
+</body>
+</html>

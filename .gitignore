@@ -8,5 +8,7 @@ Thumbs.db
 *.tmp
 .workbench-approvals.json
 .workbench-viewer-url
+/bin/
+.workbench-apps.json
 guest-box/*
 !guest-box/README.txt

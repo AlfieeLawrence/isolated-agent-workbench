@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -19,26 +20,24 @@ pub fn ensure_host_box(project_root: &Path) -> io::Result<PathBuf> {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&box_dir, fs::Permissions::from_mode(0o777));
-        let _ = fs::set_permissions(box_dir.join("workspace"), fs::Permissions::from_mode(0o777));
+        // The guest can replace this folder with a link to anywhere on the host.
+        let workspace = box_dir.join("workspace");
+        if fs::symlink_metadata(&workspace).is_ok_and(|meta| meta.is_dir()) {
+            let _ = fs::set_permissions(workspace, fs::Permissions::from_mode(0o777));
+        }
     }
-    let readme = box_dir.join("README.txt");
-    if !readme.exists() {
-        fs::write(
-            readme,
-            "This folder is the guest box. Put test files here. Retrieve results from here.\n\
-             Do not point this folder at your home directory, browser profile, or live project files.\n",
+    // Creates it only when nothing has that name, and never writes through a link.
+    if let Ok(mut readme) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(box_dir.join("README.txt"))
+    {
+        readme.write_all(
+            b"This folder is the guest box. Put test files here. Retrieve results from here.\n\
+              Do not point this folder at your home directory, browser profile, or live project files.\n",
         )?;
     }
     Ok(box_dir)
-}
-
-pub fn guest_network_allowed() -> bool {
-    matches!(
-        std::env::var("WORKBENCH_GUEST_ALLOW_NETWORK")
-            .ok()
-            .as_deref(),
-        Some("1") | Some("true") | Some("yes")
-    )
 }
 
 #[cfg(test)]
@@ -56,6 +55,28 @@ mod tests {
         assert!(box_dir.ends_with(HOST_BOX_DIR_NAME));
         assert!(box_dir.join("workspace").is_dir());
         assert_eq!(GUEST_BOX_PATH, "/home/guest/box");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_left_by_the_guest_do_not_touch_the_host() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("guest-box-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let private = root.join("private");
+        fs::create_dir_all(&private).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+        let box_dir = host_box_dir(&root);
+        fs::create_dir_all(&box_dir).unwrap();
+        symlink(&private, box_dir.join("workspace")).unwrap();
+        symlink(root.join("new-file"), box_dir.join("README.txt")).unwrap();
+        ensure_host_box(&root).unwrap();
+        assert_eq!(
+            fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(!root.join("new-file").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

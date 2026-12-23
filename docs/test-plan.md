@@ -1,6 +1,35 @@
 # Verification plan
 
-This is a test plan for the first executable release. Docker guest-desktop and viewer checks can be run locally. A VM boundary has not been tested yet.
+## Automated checks
+
+| Command | What it covers |
+|---|---|
+| `cargo test --locked` | Approval binding and replay, modes, privacy, path and link escapes, address rules, project stages, MCP schema and errors, viewer token, host, and origin checks |
+| `node tests/e2e/guest.mjs` | The running guest: container settings, what a guest program can reach, every AI mode, stale and replayed observations, Internet on and off, blocked local and metadata addresses, and random bad input to every tool |
+| `tests/ui/run.sh` | The viewer page in a real browser: typing, speed, cards, hiding, uploads and downloads, and narrow windows. It runs in a container with no network |
+
+## Results on 23 December 2026
+
+Windows 11, Docker Desktop, x86-64.
+
+| Check | Result |
+|---|---|
+| `cargo test --locked`, in a Linux container | 67 passed |
+| `tests/e2e/guest.mjs` | 69 of 69 passed |
+| `tests/ui/run.sh` | All passed |
+| Compile the viewer for macOS (`aarch64-apple-darwin`) | Compiles |
+| Start, stop, snapshot, restore, reset, and app install, with the viewer's own Docker commands run by hand | Worked. Stop took 0.4 s. A new guest was ready in 0.4 s |
+| Key press to updated picture | 34 ms typical |
+| `web_read` of a small public page | 1.3 to 1.8 s, was 7.5 s |
+| Upload of 100 MB, viewer and guest in one container | 80 MB/s |
+
+## Not tested yet
+
+- The viewer on macOS. It has been compiled for Apple silicon but not run there.
+- The guest image on Apple silicon.
+- The current viewer build as a Windows program. Smart App Control blocked it on the test PC, so its Docker commands were run by hand, and its page was tested as a Linux build.
+- Each AI client. The tests use a plain MCP client. Auggie, Cursor, and GitHub Copilot in VS Code each need one run through the README test list.
+- A VM boundary. There is no VM adapter.
 
 ## Boundary tests
 
@@ -12,19 +41,6 @@ This is a test plan for the first executable release. Docker guest-desktop and v
 | Write an output to host | Guest produces staged output and manifest; host file changes only after user reviews exact targets and diff |
 | Revoke permission or end task | Capability expires, guest copy is removed on reset, subsequent tool call is denied |
 | Inspect running container/VM | No host GUI/device/keychain/browser/home/Docker socket mount; resource limits and non-default network policy are active |
-
-## Phase 2 read-only MCP tools (implemented)
-
-| Test | Expected result |
-|---|---|
-| Discover tools over stdio | Only `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status` are listed |
-| Call `desktop_status` with no arguments | Returns an opaque `session_id`, `desktop.available: true`, `host_display_access: false`, MCP input disabled, and audit metadata |
-| Call `desktop_observe` with a valid session | Returns `available: true`, `frame: null`, and a reason that host screen capture is forbidden |
-| Call `desktop_observe` with a stale session, oversized bounds, or `redact_sensitive: false` | Tool error; no frame is returned |
-| Call `project_create` with a short label | Returns an opaque `workspace_id`, `stage: study`, and `host_path_accepted: false` |
-| Call `project_create` with a host path, URL, unknown field, or stale session | Rejected; no host file is read or written |
-| Call `project_status` with a matching session and workspace | Returns Study-stage metadata and an empty evidence manifest |
-| Call any Phase 2 tool | Response stays within the size limit, completes within the time limit, and never includes the guest token |
 
 ## MCP protocol and authorization tests
 

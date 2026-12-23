@@ -131,7 +131,7 @@ async fn viewer_requires_token_and_serves_frames_activity_and_human_input() {
         .unwrap();
     assert_eq!(page.status(), reqwest::StatusCode::OK);
     let html = page.text().await.unwrap();
-    assert!(html.contains("Human input only"));
+    assert!(html.contains("Hide from AI"));
     assert!(!html.contains(&token));
 
     let frame = client
@@ -155,10 +155,8 @@ async fn viewer_requires_token_and_serves_frames_activity_and_human_input() {
     assert_eq!(activity.status(), reqwest::StatusCode::OK);
     let activity_json: serde_json::Value = activity.json().await.unwrap();
     assert_eq!(activity_json["host_access"], "none");
-    assert_eq!(
-        activity_json["activity"]["capabilities"]["disabled_write_actions"],
-        true
-    );
+    assert_eq!(activity_json["session"]["mode"], "together");
+    assert_eq!(activity_json["session"]["internet"], false);
 
     let denied_input = client
         .post(format!("http://127.0.0.1:{viewer_port}/input"))

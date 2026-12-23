@@ -1,0 +1,3 @@
+#!/bin/sh
+# Opens the guest browser. Its profile lives only in the guest home volume.
+exec firefox-esr "$@"

@@ -1,12 +1,54 @@
+name: isolated-agent-workbench
+
 services:
-  workbench:
+  # The guest desktop. It has no route to the host, to other containers, or to a
+  # local network. While Internet is on, it can reach only the proxy below.
+  workbench-session:
+    image: ${WORKBENCH_GUEST_IMAGE:-isolated-agent-workbench-guest:base}
     build:
       context: .
       dockerfile: guest/Dockerfile
+    container_name: isolated-workbench-guest
+    hostname: guest
     restart: "no"
     init: true
-    network_mode: none
-    user: "10001:10001"
+    networks:
+      - guest-only
+    user: "10002:10002"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 1024
+    mem_limit: ${WORKBENCH_MEMORY:-2560m}
+    cpus: ${WORKBENCH_CPUS:-3.0}
+    shm_size: 256m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=768m
+      - /run/workbench:rw,nosuid,nodev,noexec,size=4m,mode=0700,uid=10002,gid=10002
+    volumes:
+      - home:/home/guest:rw
+      - ./guest-box:/home/guest/box:rw
+    environment:
+      DISPLAY: ":99"
+      WORKBENCH_DESKTOP_MODE: "xvfb"
+
+  # The only way out, started only while the person has Internet switched on.
+  # It refuses private, local, and reserved addresses, and ports other than 80 and 443.
+  workbench-egress:
+    image: isolated-agent-workbench-guest:base
+    pull_policy: never
+    container_name: isolated-workbench-egress
+    entrypoint: ["/usr/local/bin/workbench-egress"]
+    profiles: ["internet"]
+    restart: "no"
+    init: true
+    networks:
+      guest-only:
+        aliases: [egress]
+      internet: {}
+    user: "10003:10003"
     read_only: true
     cap_drop:
       - ALL
@@ -14,46 +56,18 @@ services:
       - no-new-privileges:true
     pids_limit: 64
     mem_limit: 128m
-    cpus: 0.50
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=16m
-      - /home/guest:rw,noexec,nosuid,nodev,size=16m
-    environment:
-      WORKBENCH_GUEST_TOKEN: ${WORKBENCH_GUEST_TOKEN:?Run the setup script to create .env first}
-      WORKBENCH_GUEST_BIND: "127.0.0.1"
-      WORKBENCH_GUEST_PORT: "43172"
-      WORKBENCH_GUEST_AUTOSTART: "1"
-      WORKBENCH_DESKTOP_MODE: "synthetic"
-
-  workbench-session:
-    build:
-      context: .
-      dockerfile: guest/Dockerfile
-    container_name: isolated-workbench-guest
-    restart: "no"
-    init: true
-    network_mode: none
-    user: "10001:10001"
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 128
-    mem_limit: 512m
     cpus: 1.0
-    shm_size: 64m
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,size=64m
-      - /home/guest:rw,nosuid,nodev,size=64m
-    volumes:
-      - ./guest-box:/home/guest/box:rw
     environment:
-      WORKBENCH_GUEST_TOKEN: ${WORKBENCH_GUEST_TOKEN:?Run the setup script to create .env first}
-      WORKBENCH_GUEST_BIND: "127.0.0.1"
-      WORKBENCH_GUEST_PORT: "43172"
-      WORKBENCH_GUEST_AUTOSTART: "0"
-      WORKBENCH_DESKTOP_MODE: "xvfb"
-      DISPLAY: ":99"
-      HOME: "/home/guest"
-    entrypoint: ["/usr/local/bin/guest-session"]
+      WORKBENCH_EGRESS_SITES: ${WORKBENCH_EGRESS_SITES:-*}
+
+networks:
+  guest-only:
+    internal: true
+    driver_opts:
+      # No gateway address, so even the Docker host is unreachable from the guest.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  internet: {}
+
+volumes:
+  home:
+    name: isolated-workbench-home

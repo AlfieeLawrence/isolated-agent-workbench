@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse the guest box
+Exec=thunar /home/guest/box
+Icon=system-file-manager
+Categories=System;FileManager;
+StartupNotify=false

@@ -9,4 +9,7 @@ output/
 outputs/
 tmp/
 .workbench-viewer-url
+bin/
+guest-box/
+.workbench-apps.json
 .workbench-approvals.json

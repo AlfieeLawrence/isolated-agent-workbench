@@ -71,4 +71,19 @@ The host file broker should issue a capability containing only an opaque file/fo
 
 Container or VM isolation does not prove no data leaves the machine. Provider calls, allowed websites, package downloads, and user exports are intentional egress routes. Stronger VM isolation reduces host exposure but does not remove provider, supply-chain, or human approval risks. A security review and independent red-team testing are required before use with company data.
 
-The checked-in Rust Docker prototype now includes a guest desktop, a host viewer on `127.0.0.1`, human viewer input, and the guest box. The guest session still uses `network_mode: none` by default, publishes no ports, and mounts no host folder except `guest-box/`. Guest network access stays off until the user explicitly sets `WORKBENCH_GUEST_ALLOW_NETWORK=1`. MCP write and desktop-action tools remain disabled. The host viewer reaches the guest through host-initiated `docker exec`, not through a published guest port. Base images are pinned by digest, but the image build downloads locked crates and Debian packages unless cached. Runtime network isolation does not constrain image-build downloads. It is not release-hardened and must not be treated as a strict company-ready isolation boundary until build egress is approved, the dependency source is reviewed, and the complete verification plan passes.
+## How the current version enforces this
+
+- **Three users.** Desktop programs run as `guest` (10001). The control service, which holds the rules and its token, runs as `control` (10002), and `guest` can't read its files or environment. The proxy runs as `egress` (10003) in its own container.
+- **Network.** The guest is on an internal Docker network with no gateway address, so it has no route to this computer, other containers, or the local network. While Internet is on, a proxy joins that network. It resolves each name itself, connects only to the public address it checked, and allows ports 80 and 443. The guest can send data to any public site while Internet is on, unless `WORKBENCH_EGRESS_SITES` limits it.
+- **Viewer.** It listens on `127.0.0.1` only. Each request needs the right host name and a token made at start, and each change also needs the page's own origin. It reaches the guest with fixed `docker exec` commands. The guest has no way to call it.
+- **Files.** The viewer writes an upload under a new random name, then the guest user moves it. A download is read by the guest user. A link inside the box therefore can't lead the viewer to a file on the host.
+- **Stop.** It kills the containers without waiting for the AI, the guest, or a job in progress, and a job in progress can't start the guest again.
+- **Page helper.** `web_read` and project checks use a new browser profile each time, separate from the desktop browser and its sign-ins.
+
+Known limits:
+
+- **Hide from AI** stops the AI's tools. Programs already running in the guest share its screen and keyboard, and could record them.
+- `guest` programs can use the desktop browser's profile, including its sign-ins. Treat the guest as one trust zone.
+- The host needs Docker access to run the viewer. Anything that can use Docker on this computer already has wide access to it, which includes an AI client that is allowed to run `docker` commands outside the workbench.
+- Base images are pinned by digest. Debian packages are not pinned to versions, so two builds can differ.
+- This has not had an independent security review. Do not use it as a company-ready boundary until it has.

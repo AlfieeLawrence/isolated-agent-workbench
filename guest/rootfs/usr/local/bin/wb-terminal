@@ -1,0 +1,5 @@
+#!/bin/sh
+# Opens the terminal that the person and the AI share.
+cd /home/guest/box/workspace 2>/dev/null || cd /home/guest || exit 1
+exec xfce4-terminal --disable-server --title "Shared terminal" --geometry "${WB_GEOMETRY:-96x24}" \
+  -x tmux -f /etc/workbench/tmux.conf new-session -A -s shared

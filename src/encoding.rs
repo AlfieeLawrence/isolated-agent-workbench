@@ -30,7 +30,7 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         return Err("base64 length is invalid".to_owned());
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let pad = chunk.iter().filter(|byte| **byte == b'=').count();
         if pad > 2 || (pad > 0 && chunk[3] != b'=') || (pad == 2 && chunk[2] != b'=') {
             return Err("base64 padding is invalid".to_owned());

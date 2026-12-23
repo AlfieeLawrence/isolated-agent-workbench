@@ -1,55 +1,38 @@
 # MCP contract
 
-## Implemented prototype tools
+## Tools
 
-| Tool | Purpose | Policy |
+Every tool acts only in the guest. The server is `workbench-mcp` inside the guest container, over stdio. It passes each call to the guest control service, which applies the rules below. The schemas are flat and refuse unknown fields.
+
+| Tool | Purpose | Rule |
 |---|---|---|
-| `workbench_status` | Read guest phase, readiness and enabled-operation status | Read-only, authenticated local request |
-| `workbench_capabilities` | Report which planned operations are enabled or disabled | Static read-only response |
-| `desktop_status` | Report guest desktop availability, the current read-only session, and permission state | Read-only; optional `session_id` |
-| `desktop_observe` | Report isolated guest-display metadata | Read-only; pixel frames stay on the host viewer; never captures the host screen |
-| `project_create` | Create an in-memory project record and assign an opaque workspace ID | No host path accepted; MCP does not write host files |
-| `project_status` | Show Study/Build/Check state for a session-owned workspace | Read-only; ownership checked against `session_id` |
+| `workbench_status` | Whether the guest is ready, and whether Internet is on | Always allowed |
+| `workbench_capabilities` | Tools, installed apps, and what needs the person | Always allowed |
+| `desktop_status` | Session, AI mode, and whether the screen is hidden | Always allowed |
+| `desktop_observe` | Picture of the guest screen, open windows, and an `observation_id` | Refused while hidden |
+| `desktop_execute` | Up to 20 clicks, keys, and other actions, or a dry run | Acts. Needs an unused observation, and stops if the screen has changed at that point |
+| `desktop_open` | Open an app, a web address, or a guest-box path | Acts |
+| `desktop_stop` | Pause AI control | Always allowed. Only the person can resume |
+| `terminal_read` | Text of the shared terminal | Refused while hidden |
+| `terminal_run`, `terminal_keys` | Use the shared terminal | Acts |
+| `files_list`, `files_read` | Guest-box files | Refused while hidden |
+| `files_write` | Write a guest-box file | Acts |
+| `web_read` | Text, structure, and optional picture of a page, in a throwaway browser | Acts. Needs Internet for public sites |
+| `approval_request`, `approval_status` | Ask for Internet or an app, and see the answer | Asking changes nothing |
+| `project_create`, `project_status` | Start a project, and see its evidence, decisions, and checks | Creating acts |
+| `project_inspect` | Study a page, or save the person's brief, as evidence | Acts. A new site needs the person's approval |
+| `project_decision` | Record a question and the person's answer | Acts. An open blocking question stops the build |
+| `project_build` | Write project files | Acts. Needs evidence first |
+| `project_check` | Test the output and return pictures | Acts |
+| `project_export` | Put a zip in `guest-box/exports` | Acts |
 
-`workbench_status` and `workbench_capabilities` accept no paths, URLs, shell commands, app names, or free-form instructions. The Phase 2 tools accept only opaque IDs, bounded observe parameters, and a short project label. Unknown fields, stale session IDs, path-like project names, oversized observe bounds, and disabled redaction are rejected. The current host connector calls only the fixed loopback guest status URL, rejects redirects and oversized responses, and validates the returned schema.
+"Acts" means the call is refused while the AI is paused or the screen is hidden, waits while the person is typing or clicking, and needs a click for each call in **Asks first** mode.
 
-Human viewer input is a host-only channel. No MCP write or desktop-action tools are registered. The AI client cannot click, type, or scroll the guest desktop.
+No tool can approve a request, resume after a pause, switch Internet on, install an app, or name a path on the person's computer.
 
-## Planned tools
+## Approvals
 
-Keep the server small. Expose meaningful workflows instead of mirroring every internal helper or exposing a generic shell.
-
-## Desktop tools
-
-| Tool | Purpose | Default policy |
-|---|---|---|
-| `desktop_status` | Report guest, active task, and permission state | Read-only |
-| `desktop_observe` | Capture current guest frame and optional accessibility summary | Read-only; disclose any provider upload separately |
-| `desktop_plan` | Return a structured, bounded action plan without executing | Read-only; no action side effects |
-| `desktop_start` | Begin an approved task in a named guest session | Requires target and mode; starts in dry-run |
-| `desktop_execute` | Execute one validated action batch in the guest | Scoped to session/app; policy gate; sensitive actions held for independent approval |
-| `desktop_stop` | Cancel current task and release guest inputs | Always available; safe to call repeatedly |
-
-Do not expose `desktop_confirm` as an agent-callable approval tool. The host/user confirmation control should be a separate channel whose state is passed to the policy gate with an unforgeable approval token and limited TTL.
-
-## Project tools
-
-| Tool | Purpose | Boundary |
-|---|---|---|
-| `project_create` | Create a new project record and disposable workspace | No host path accepted; server assigns a scoped workspace ID |
-| `project_inspect` | Gather allowed evidence about a URL, uploaded artifact, or guest app | Target allowlist, resource/time limits, no arbitrary host access |
-| `project_status` | Show Study/Build/Check state, questions, and evidence manifest | Read-only |
-| `project_build` | Start a build in the disposable project workspace | Explicit project ID and requested stack; network allowlist applies |
-| `project_check` | Run approved checks and compare results to the declared acceptance criteria | Uses isolated outputs and approved commands only |
-| `project_export` | Export selected project artifacts through the controlled export path | User approves exact artifact set; malware/content scan before host handoff |
-
-## Host file broker tools
-
-| Tool | Purpose | Boundary |
-|---|---|---|
-| `host_file_request` | Request read or write access to a host-selected item | Returns pending approval; never grants access by itself |
-| `host_file_stage` | Stage an approved input into the current guest task | Capability must be task-bound, scoped, byte-limited, and expiring |
-| `host_export_review` | Present staged outputs, target path choice, and diff for approval | A tool call cannot approve/apply its own write-back |
+The viewer shows the exact content of a request. An approval is bound to a digest of that content, works once, and expires after 10 minutes. The viewer checks the digest again before it acts, and records Internet and app approvals in `.workbench-approvals.json`.
 
 ## Schema and policy requirements
 

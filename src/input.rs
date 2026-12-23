@@ -1,259 +1,333 @@
-use std::{env, process::Command, sync::Mutex};
+//! Input that is delivered only to the guest display.
+
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::observe::{DESKTOP_HEIGHT, DESKTOP_WIDTH, DesktopMode};
+use crate::observe::{DESKTOP_HEIGHT, DESKTOP_WIDTH, Screen};
 
-pub const MAX_INPUT_BYTES: usize = 2048;
-pub const MAX_TYPE_CHARS: usize = 256;
-pub const GUEST_DISPLAY: &str = ":99";
+pub const MAX_INPUT_BYTES: usize = 256 * 1024;
+pub const MAX_TYPE_CHARS: usize = 2000;
+pub const MAX_PASTE_CHARS: usize = 100_000;
 
+/// Input from the person in the host viewer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestInputEvent {
-    Click { x: u32, y: u32, button: u8 },
-    TypeText { text: String },
-    Key { key: String },
-    Scroll { x: u32, y: u32, delta_y: i32 },
+    Click {
+        x: u32,
+        y: u32,
+        button: u8,
+    },
+    Move {
+        x: u32,
+        y: u32,
+    },
+    Button {
+        x: u32,
+        y: u32,
+        button: u8,
+        down: bool,
+    },
+    Scroll {
+        x: u32,
+        y: u32,
+        delta_y: i32,
+    },
+    TypeText {
+        text: String,
+    },
+    /// A key name with optional modifiers, such as `Enter` or `ctrl+shift+t`.
+    Key {
+        key: String,
+    },
+    Paste {
+        text: String,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GuestInputResult {
-    pub accepted: bool,
-    pub kind: String,
-    pub guest_display: String,
-    pub host_input_passthrough: bool,
+impl GuestInputEvent {
+    pub fn is_movement(&self) -> bool {
+        matches!(self, Self::Move { .. })
+    }
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct SyntheticInputLog {
-    pub events: Vec<String>,
-    pub cursor_x: u32,
-    pub cursor_y: u32,
-    pub typed_chars: usize,
-}
+static SYNTHETIC_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-static SYNTHETIC_LOG: Mutex<SyntheticInputLog> = Mutex::new(SyntheticInputLog {
-    events: Vec::new(),
-    cursor_x: 0,
-    cursor_y: 0,
-    typed_chars: 0,
-});
+/// Events the synthetic test screen received.
+pub fn synthetic_log() -> Vec<String> {
+    SYNTHETIC_LOG.lock().map(|v| v.clone()).unwrap_or_default()
+}
 
 pub fn validate_input(event: &GuestInputEvent) -> Result<(), String> {
     match event {
-        GuestInputEvent::Click { x, y, button } => {
+        GuestInputEvent::Click { x, y, button } | GuestInputEvent::Button { x, y, button, .. } => {
             validate_coords(*x, *y)?;
             if !matches!(button, 1..=3) {
-                return Err("click button must be 1, 2, or 3".to_owned());
+                return Err("mouse button must be 1, 2, or 3".to_owned());
             }
+            Ok(())
         }
-        GuestInputEvent::TypeText { text } => {
-            if text.is_empty() || text.chars().count() > MAX_TYPE_CHARS {
-                return Err("typed text must be between 1 and 256 characters".to_owned());
-            }
-            if text
-                .chars()
-                .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
-            {
-                return Err("typed text contains unsupported control characters".to_owned());
-            }
-        }
-        GuestInputEvent::Key { key } => {
-            if !allowed_key(key) {
-                return Err("key is not in the guest key allowlist".to_owned());
-            }
-        }
+        GuestInputEvent::Move { x, y } => validate_coords(*x, *y),
         GuestInputEvent::Scroll { x, y, delta_y } => {
             validate_coords(*x, *y)?;
             if *delta_y == 0 || delta_y.abs() > 20 {
-                return Err("scroll delta must be between -20 and 20 and non-zero".to_owned());
+                return Err("scroll must be between -20 and 20 and not zero".to_owned());
             }
+            Ok(())
         }
+        GuestInputEvent::TypeText { text } => validate_text(text, MAX_TYPE_CHARS),
+        GuestInputEvent::Paste { text } => validate_text(text, MAX_PASTE_CHARS),
+        GuestInputEvent::Key { key } => parse_chord(key).map(|_| ()),
+    }
+}
+
+pub fn validate_text(text: &str, max: usize) -> Result<(), String> {
+    if text.is_empty() || text.chars().count() > max {
+        return Err(format!("text must be between 1 and {max} characters"));
+    }
+    if text
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t' | '\r'))
+    {
+        return Err("text contains unsupported control characters".to_owned());
     }
     Ok(())
 }
 
-pub fn apply_guest_input(
-    mode: DesktopMode,
-    event: &GuestInputEvent,
-) -> Result<GuestInputResult, String> {
-    validate_input(event)?;
-    match mode {
-        DesktopMode::Synthetic => apply_synthetic(event),
-        DesktopMode::Xvfb => apply_x11(event),
-    }
-}
-
-pub fn synthetic_snapshot() -> SyntheticInputLog {
-    SYNTHETIC_LOG
-        .lock()
-        .map(|guard| guard.clone())
-        .unwrap_or_default()
-}
-
-fn validate_coords(x: u32, y: u32) -> Result<(), String> {
+pub fn validate_coords(x: u32, y: u32) -> Result<(), String> {
     if x >= DESKTOP_WIDTH || y >= DESKTOP_HEIGHT {
-        Err("input coordinates are outside the guest display".to_owned())
+        Err("that point is outside the guest screen".to_owned())
     } else {
         Ok(())
     }
 }
 
-fn allowed_key(key: &str) -> bool {
-    matches!(
-        key,
-        "Enter"
-            | "Tab"
-            | "Escape"
-            | "Backspace"
-            | "Delete"
-            | "ArrowUp"
-            | "ArrowDown"
-            | "ArrowLeft"
-            | "ArrowRight"
-            | "Home"
-            | "End"
-            | "PageUp"
-            | "PageDown"
-            | " "
-    )
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chord {
+    pub modifiers: Vec<u32>,
+    pub key: u32,
 }
 
-fn apply_synthetic(event: &GuestInputEvent) -> Result<GuestInputResult, String> {
-    let mut log = SYNTHETIC_LOG
-        .lock()
-        .map_err(|_| "synthetic input log is unavailable".to_owned())?;
-    match event {
-        GuestInputEvent::Click { x, y, button } => {
-            log.cursor_x = *x;
-            log.cursor_y = *y;
-            log.events.push(format!("click:{button}"));
-        }
-        GuestInputEvent::TypeText { text } => {
-            log.typed_chars = log.typed_chars.saturating_add(text.chars().count());
-            log.events.push("type".to_owned());
-        }
-        GuestInputEvent::Key { key } => {
-            log.events.push(format!("key:{key}"));
-        }
-        GuestInputEvent::Scroll { x, y, delta_y } => {
-            log.cursor_x = *x;
-            log.cursor_y = *y;
-            log.events.push(format!("scroll:{delta_y}"));
+/// Turns `ctrl+shift+t` or `Enter` into X key symbols.
+pub fn parse_chord(text: &str) -> Result<Chord, String> {
+    let bad = || "key is not in the guest key list".to_owned();
+    if text.is_empty() || text.len() > 40 {
+        return Err(bad());
+    }
+    let (mods, key) = if text == "+" {
+        ("", "+")
+    } else if let Some(mods) = text.strip_suffix("++") {
+        (mods, "+")
+    } else {
+        text.rsplit_once('+').unwrap_or(("", text))
+    };
+    let mut modifiers = Vec::new();
+    for name in mods.split('+').filter(|name| !name.is_empty()) {
+        let sym = match name.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => 0xffe3,
+            "shift" => 0xffe1,
+            "alt" | "option" => 0xffe9,
+            "super" | "meta" | "cmd" | "win" => 0xffeb,
+            _ => return Err(bad()),
+        };
+        if !modifiers.contains(&sym) {
+            modifiers.push(sym);
         }
     }
-    if log.events.len() > 64 {
-        let overflow = log.events.len() - 64;
-        log.events.drain(0..overflow);
-    }
-    Ok(GuestInputResult {
-        accepted: true,
-        kind: event_kind(event).to_owned(),
-        guest_display: "synthetic".to_owned(),
-        host_input_passthrough: false,
-    })
+    let mut chars = key.chars();
+    let key = match (chars.next(), chars.next()) {
+        (Some(ch), None) if !ch.is_control() => {
+            let ch = if modifiers.is_empty() {
+                ch
+            } else {
+                ch.to_ascii_lowercase()
+            };
+            keysym(ch)
+        }
+        _ => match key.to_ascii_lowercase().as_str() {
+            "enter" | "return" => 0xff0d,
+            "tab" => 0xff09,
+            "escape" | "esc" => 0xff1b,
+            "backspace" => 0xff08,
+            "delete" | "del" => 0xffff,
+            "insert" => 0xff63,
+            "home" => 0xff50,
+            "end" => 0xff57,
+            "pageup" | "page_up" => 0xff55,
+            "pagedown" | "page_down" => 0xff56,
+            "arrowleft" | "left" => 0xff51,
+            "arrowup" | "up" => 0xff52,
+            "arrowright" | "right" => 0xff53,
+            "arrowdown" | "down" => 0xff54,
+            "space" => 0x20,
+            other => match other.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+                Some(number @ 1..=12) => 0xffbd + number,
+                _ => return Err(bad()),
+            },
+        },
+    };
+    Ok(Chord { modifiers, key })
 }
 
-fn apply_x11(event: &GuestInputEvent) -> Result<GuestInputResult, String> {
-    let display = env::var("DISPLAY").unwrap_or_default();
-    if display != GUEST_DISPLAY && display != ":99.0" {
-        return Err("guest input is allowed only on the isolated :99 display".to_owned());
+pub fn keysym(ch: char) -> u32 {
+    let code = ch as u32;
+    if (0x20..=0x7e).contains(&code) || (0xa0..=0xff).contains(&code) {
+        code
+    } else {
+        0x0100_0000 | code
     }
-    match event {
-        GuestInputEvent::Click { x, y, button } => {
-            run_xdotool(&["mousemove", "--", &x.to_string(), &y.to_string()])?;
-            run_xdotool(&["click", &button.to_string()])?;
-        }
-        GuestInputEvent::TypeText { text } => {
-            run_xdotool(&["type", "--clearmodifiers", "--", text])?;
-        }
-        GuestInputEvent::Key { key } => {
-            run_xdotool(&["key", "--clearmodifiers", xdotool_key(key)])?;
-        }
-        GuestInputEvent::Scroll { x, y, delta_y } => {
-            run_xdotool(&["mousemove", "--", &x.to_string(), &y.to_string()])?;
-            let button = if *delta_y < 0 { "4" } else { "5" };
-            for _ in 0..delta_y.unsigned_abs() {
-                run_xdotool(&["click", button])?;
+}
+
+pub fn apply_input(screen: &Screen, event: &GuestInputEvent) -> Result<(), String> {
+    validate_input(event)?;
+    match screen {
+        Screen::Synthetic => {
+            if let Ok(mut log) = SYNTHETIC_LOG.lock() {
+                log.push(format!("{event:?}"));
+                let extra = log.len().saturating_sub(64);
+                log.drain(0..extra);
             }
+            Ok(())
         }
+        #[cfg(target_os = "linux")]
+        Screen::X11(display) => match event {
+            GuestInputEvent::Click { x, y, button } => {
+                display.move_to(*x, *y)?;
+                display.click(*button)
+            }
+            GuestInputEvent::Move { x, y } => display.move_to(*x, *y),
+            GuestInputEvent::Button { x, y, button, down } => {
+                display.move_to(*x, *y)?;
+                display.button(*button, *down)
+            }
+            GuestInputEvent::Scroll { x, y, delta_y } => {
+                display.move_to(*x, *y)?;
+                let button = if *delta_y < 0 { 4 } else { 5 };
+                for _ in 0..delta_y.unsigned_abs() {
+                    display.click(button)?;
+                }
+                Ok(())
+            }
+            GuestInputEvent::TypeText { text } => display.type_text(text),
+            GuestInputEvent::Key { key } => {
+                let chord = parse_chord(key)?;
+                display.chord(&chord.modifiers, chord.key)
+            }
+            GuestInputEvent::Paste { text } => {
+                clipboard::set(text)?;
+                display.chord(&[0xffe1], 0xff63)
+            }
+        },
     }
-    Ok(GuestInputResult {
-        accepted: true,
-        kind: event_kind(event).to_owned(),
-        guest_display: GUEST_DISPLAY.to_owned(),
-        host_input_passthrough: false,
-    })
 }
 
-fn run_xdotool(args: &[&str]) -> Result<(), String> {
-    let status = Command::new("xdotool")
-        .env("DISPLAY", GUEST_DISPLAY)
-        .args(args)
-        .status()
-        .map_err(|_| "could not send input to the guest display".to_owned())?;
-    if status.success() {
+#[cfg(target_os = "linux")]
+pub mod clipboard {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    use crate::x11::GUEST_DISPLAY;
+
+    /// Fills both guest selections, so Shift+Insert pastes in every program.
+    pub fn set(text: &str) -> Result<(), String> {
+        for selection in ["clipboard", "primary"] {
+            let mut child = Command::new("xclip")
+                .env("DISPLAY", GUEST_DISPLAY)
+                .args(["-selection", selection, "-in"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "the guest clipboard is unavailable".to_owned())?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            child
+                .wait()
+                .map_err(|_| "the guest clipboard is unavailable".to_owned())?;
+        }
         Ok(())
-    } else {
-        Err("guest display rejected the input event".to_owned())
     }
-}
 
-fn xdotool_key(key: &str) -> &str {
-    match key {
-        "Enter" => "Return",
-        " " => "space",
-        other => other,
-    }
-}
-
-fn event_kind(event: &GuestInputEvent) -> &'static str {
-    match event {
-        GuestInputEvent::Click { .. } => "click",
-        GuestInputEvent::TypeText { .. } => "type_text",
-        GuestInputEvent::Key { .. } => "key",
-        GuestInputEvent::Scroll { .. } => "scroll",
+    pub fn get() -> Result<String, String> {
+        let output = Command::new("timeout")
+            .env("DISPLAY", GUEST_DISPLAY)
+            .args(["2", "xclip", "-selection", "clipboard", "-out"])
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "the guest clipboard is unavailable".to_owned())?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let mut end = text.len().min(100_000);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        Ok(text)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestInputEvent, apply_guest_input, validate_input};
-    use crate::observe::DesktopMode;
+    use super::*;
 
     #[test]
-    fn accepts_bounded_human_input_and_rejects_host_escape_values() {
-        let click = GuestInputEvent::Click {
+    fn rejects_input_outside_the_guest_screen_and_oversized_text() {
+        for bad in [
+            GuestInputEvent::Click {
+                x: 5000,
+                y: 20,
+                button: 1,
+            },
+            GuestInputEvent::Click {
+                x: 10,
+                y: 20,
+                button: 9,
+            },
+            GuestInputEvent::Move {
+                x: 0,
+                y: DESKTOP_HEIGHT,
+            },
+            GuestInputEvent::TypeText {
+                text: "a".repeat(MAX_TYPE_CHARS + 1),
+            },
+            GuestInputEvent::TypeText {
+                text: "\u{1b}[A".to_owned(),
+            },
+            GuestInputEvent::Key {
+                key: "XF86Launch0".to_owned(),
+            },
+            GuestInputEvent::Scroll {
+                x: 1,
+                y: 1,
+                delta_y: 0,
+            },
+        ] {
+            assert!(validate_input(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parses_chords() {
+        assert_eq!(parse_chord("Enter").unwrap().key, 0xff0d);
+        assert_eq!(parse_chord("f12").unwrap().key, 0xffc9);
+        assert_eq!(parse_chord("ctrl++").unwrap().key, '+' as u32);
+        let chord = parse_chord("Ctrl+Shift+T").unwrap();
+        assert_eq!((chord.modifiers.len(), chord.key), (2, 't' as u32));
+        assert!(parse_chord("hyper+x").is_err());
+        assert!(parse_chord("f13").is_err());
+    }
+
+    #[test]
+    fn synthetic_screen_records_accepted_input() {
+        let event = GuestInputEvent::Click {
             x: 10,
             y: 20,
             button: 1,
         };
-        assert!(validate_input(&click).is_ok());
-        let result = apply_guest_input(DesktopMode::Synthetic, &click).unwrap();
-        assert!(result.accepted);
-        assert!(!result.host_input_passthrough);
-
-        assert!(
-            validate_input(&GuestInputEvent::Click {
-                x: 5000,
-                y: 20,
-                button: 1,
-            })
-            .is_err()
-        );
-        assert!(
-            validate_input(&GuestInputEvent::TypeText {
-                text: "a".repeat(300),
-            })
-            .is_err()
-        );
-        assert!(
-            validate_input(&GuestInputEvent::Key {
-                key: "XF86Launch0".to_owned(),
-            })
-            .is_err()
-        );
+        apply_input(&Screen::Synthetic, &event).unwrap();
+        assert!(synthetic_log().iter().any(|line| line.contains("x: 10")));
     }
 }

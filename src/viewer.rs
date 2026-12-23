@@ -1,8 +1,27 @@
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+
+use crate::input::GuestInputEvent;
 
 pub const VIEWER_COOKIE: &str = "workbench_viewer";
 pub const DEFAULT_VIEWER_PORT: u16 = 43173;
 pub const SESSION_CONTAINER_NAME: &str = "isolated-workbench-guest";
+
+/// Frame types on the live stream from the guest.
+pub const STREAM_FRAME: u8 = b'F';
+pub const STREAM_STATE: u8 = b'S';
+pub const STREAM_CLIPBOARD: u8 = b'C';
+pub const MAX_STREAM_MESSAGE: usize = 8_000_000;
+
+/// Everything the page may send to the guest over the live stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ViewerMessage {
+    Input { event: GuestInputEvent },
+    Ack { seq: u32 },
+    Refresh,
+    Copy,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewerRequestAuth {
@@ -94,169 +113,15 @@ pub fn authorize_viewer_request(
 }
 
 pub fn viewer_html() -> &'static str {
-    r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Isolated guest viewer</title>
-  <link rel="stylesheet" href="/viewer.css">
-</head>
-<body>
-  <header>
-    <h1>Isolated guest viewer</h1>
-    <p class="banner">Human input only. Click, type, and scroll on the guest desktop below. The AI cannot drive this desktop. Input never goes to the host display, keyboard, or files. Docker is a development boundary, not a VM boundary.</p>
-  </header>
-  <main>
-    <section>
-      <h2>Guest desktop</h2>
-      <img id="frame" alt="Guest desktop frame" width="1280" height="720" tabindex="0">
-      <p id="frame-status">Click the desktop, then type or scroll. Waiting for the first guest frame.</p>
-      <p>Guest files live in the host folder <code>guest-box/</code>, which the guest sees as <code>/home/guest/box</code>.</p>
-    </section>
-    <section>
-      <h2>MCP activity</h2>
-      <dl>
-        <div><dt>Session</dt><dd id="session">none</dd></div>
-        <div><dt>Last tool</dt><dd id="last-tool">none</dd></div>
-        <div><dt>Capability phase</dt><dd id="phase">unknown</dd></div>
-        <div><dt>Write actions</dt><dd id="writes">disabled</dd></div>
-      </dl>
-      <h3>Recent tool calls</h3>
-      <ol id="tools"></ol>
-      <h3>Projects</h3>
-      <ul id="projects"></ul>
-    </section>
-    <section>
-      <h2>Independent stop</h2>
-      <p>Stop ends the guest session from the host. It is independent of the AI client.</p>
-      <button id="stop" type="button">Stop guest session</button>
-      <p id="stop-status"></p>
-    </section>
-  </main>
-  <script src="/viewer.js"></script>
-</body>
-</html>
-"#
+    include_str!("../viewer/index.html")
 }
 
 pub fn viewer_css() -> &'static str {
-    r#"
-:root { color-scheme: light dark; font-family: sans-serif; }
-body { margin: 0 auto; max-width: 1100px; padding: 1.5rem; line-height: 1.4; }
-.banner { padding: 0.75rem 1rem; background: #243140; color: #f4f7fa; }
-img { max-width: 100%; height: auto; background: #111; border: 1px solid #445; outline: none; cursor: crosshair; }
-img:focus { border-color: #7aa2d6; }
-dl { display: grid; grid-template-columns: 10rem 1fr; gap: 0.35rem 1rem; }
-dt { font-weight: 600; }
-button { padding: 0.5rem 0.9rem; }
-"#
+    include_str!("../viewer/viewer.css")
 }
 
 pub fn viewer_js() -> &'static str {
-    r#"
-async function refresh() {
-  const frame = document.getElementById('frame');
-  const status = document.getElementById('frame-status');
-  frame.src = '/frame.png?ts=' + Date.now();
-  try {
-    const response = await fetch('/activity.json', { credentials: 'same-origin', cache: 'no-store' });
-    if (!response.ok) {
-      status.textContent = 'Guest activity is unavailable.';
-      return;
-    }
-    const data = await response.json();
-    status.textContent = data.frame
-      ? ('Frame ' + data.frame.width + 'x' + data.frame.height + ' from ' + data.desktop_provider)
-      : 'No guest frame is available.';
-    document.getElementById('session').textContent = data.activity.session_id || 'none';
-    document.getElementById('last-tool').textContent = data.activity.last_tool || 'none';
-    document.getElementById('phase').textContent = data.activity.capabilities.phase;
-    document.getElementById('writes').textContent = data.activity.capabilities.disabled_write_actions ? 'disabled' : 'enabled';
-    const tools = document.getElementById('tools');
-    tools.replaceChildren();
-    for (const event of data.activity.recent_tools.slice().reverse()) {
-      const item = document.createElement('li');
-      item.textContent = event.tool + ' · ' + event.result_classification;
-      tools.appendChild(item);
-    }
-    const projects = document.getElementById('projects');
-    projects.replaceChildren();
-    if (!data.activity.projects.length) {
-      const item = document.createElement('li');
-      item.textContent = 'No in-memory projects yet.';
-      projects.appendChild(item);
-    }
-    for (const project of data.activity.projects) {
-      const item = document.createElement('li');
-      item.textContent = project.project_name + ' · ' + project.stage + ' · ' + project.workspace_id;
-      projects.appendChild(item);
-    }
-  } catch (err) {
-    status.textContent = 'Viewer refresh failed.';
-  }
-}
-
-document.getElementById('stop').addEventListener('click', async () => {
-  const stopStatus = document.getElementById('stop-status');
-  stopStatus.textContent = 'Stopping guest session...';
-  const response = await fetch('/stop', { method: 'POST', credentials: 'same-origin' });
-  stopStatus.textContent = response.ok ? 'Guest session stopped.' : 'Stop failed.';
-});
-
-const frame = document.getElementById('frame');
-
-function guestPoint(event) {
-  const rect = frame.getBoundingClientRect();
-  const x = Math.floor((event.clientX - rect.left) * (1280 / rect.width));
-  const y = Math.floor((event.clientY - rect.top) * (720 / rect.height));
-  return {
-    x: Math.max(0, Math.min(1279, x)),
-    y: Math.max(0, Math.min(719, y))
-  };
-}
-
-async function sendInput(payload) {
-  await fetch('/input', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-}
-
-frame.addEventListener('click', async (event) => {
-  frame.focus();
-  const point = guestPoint(event);
-  const button = event.button === 2 ? 3 : event.button === 1 ? 2 : 1;
-  await sendInput({ kind: 'click', x: point.x, y: point.y, button });
-});
-
-frame.addEventListener('contextmenu', (event) => event.preventDefault());
-
-frame.addEventListener('wheel', async (event) => {
-  event.preventDefault();
-  const point = guestPoint(event);
-  const delta = event.deltaY > 0 ? 3 : -3;
-  await sendInput({ kind: 'scroll', x: point.x, y: point.y, delta_y: delta });
-}, { passive: false });
-
-frame.addEventListener('keydown', async (event) => {
-  const named = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
-  if (named.includes(event.key)) {
-    event.preventDefault();
-    await sendInput({ kind: 'key', key: event.key });
-    return;
-  }
-  if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    event.preventDefault();
-    await sendInput({ kind: 'type_text', text: event.key });
-  }
-});
-
-refresh();
-setInterval(refresh, 750);
-"#
+    include_str!("../viewer/viewer.js")
 }
 
 #[cfg(test)]

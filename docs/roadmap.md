@@ -8,7 +8,7 @@ The goal is that the AI client, working through the workbench, can only use the 
 
 ## Phase 1 — isolated guest and lifecycle
 
-**Status:** a disposable Linux guest desktop with the fixed unprivileged user `guest` is implemented in the Docker development prototype. A separate host viewer on `127.0.0.1` shows refreshed guest frames and MCP activity. The human user can click, type, and scroll in that viewer. MCP write and desktop-action tools remain disabled. An independent stop control is on the viewer. The guest box is mounted at `/home/guest/box`. Snapshot/reset, a real VM adapter, and an app installer are not yet implemented.
+**Status:** done for the Docker guest: desktop, viewer, stop, limits, snapshots, reset, and app installs. A VM adapter is not built.
 
 - Start one disposable Linux guest desktop with a fixed, unprivileged user.
 - Provide a separate viewer surface and independent stop control.
@@ -17,7 +17,7 @@ The goal is that the AI client, working through the workbench, can only use the 
 
 ## Phase 2 — read-only MCP
 
-**Status:** `workbench_status`, `workbench_capabilities`, `desktop_status`, `desktop_observe`, `project_create`, and `project_status` are implemented over stdio. `desktop_observe` reports that an isolated guest display is attached and returns metadata only; pixel frames stay on the host viewer. `project_create` stores in-memory records only and rejects host paths. Write actions remain disabled. The same stdio command is used for every local MCP client.
+**Status:** done.
 
 - Implement `desktop_status`, `desktop_observe`, `project_create`, and `project_status`.
 - Add session/workspace IDs, JSON schemas, size/time limits, audit metadata, and safe error handling.
@@ -25,7 +25,7 @@ The goal is that the AI client, working through the workbench, can only use the 
 
 ## Phase 3 — controlled desktop actions
 
-**Status:** the separate host-side approval core and exact-item staged host file broker are implemented and verified with synthetic tests. Human viewer input is available. MCP action tools are not yet implemented.
+**Status:** done for actions inside the guest: observation, dry run, typed actions, a stale-screen check, approvals, pause, and stop. The host file broker is tested as a library but is not connected to a tool, because `guest-box/` covers file exchange.
 
 - Add typed planning and dry-run, then scoped reversible guest actions.
 - Add independent host/user approval for sensitive actions and robust stop/release behavior.
@@ -33,19 +33,23 @@ The goal is that the AI client, working through the workbench, can only use the 
 
 ## Phase 4 — providers and privacy modes
 
+**Status:** not started.
+
 - Add one local provider and one approved hosted provider first.
 - Add provider/data disclosure, deny-egress behavior, per-task provider policy, credential injection, and deletion controls.
 - Add voice only after audio retention and provider handling are clear; begin with local speech-to-text.
 
 ## Phase 5 — Craft workflow for websites
 
-**Status:** the evidence-backed Study -> Build -> Check state machine is implemented and verified with synthetic tests. Live browser study and project build runners in a guest VM are not yet implemented.
+**Status:** done for websites: study of an approved page at three widths, evidence, decisions, build, checks of layout, links, images, and structure, and export.
 
 - Implement evidence-backed study of allowed websites, new-project creation, build orchestration in an isolated project workspace, and screenshot/route checks at representative widths.
 - Keep inspected target separate from output, record design/behavior gaps, and ask for missing product decisions.
 - Do not attempt to reproduce private or copyrighted sites without user rights/authorization; focus on the user's own or approved target and original assets.
 
 ## Phase 6 — additional project modules
+
+**Status:** not started. Offensive and reverse-engineering tools are out of scope.
 
 Add supported file, native-app, game, protocol, or reverse-engineering modules one at a time. Each module gets its own threat model, dependency inventory, allowed inputs, tool schema, and tests. Ghidra/other heavy tools are optional guest dependencies, not host installations.
 

@@ -4,7 +4,7 @@ use std::{
 };
 
 use axum::{Router, http::StatusCode, response::IntoResponse, routing::get};
-use isolated_agent_workbench::MAX_STATUS_BYTES;
+use isolated_agent_workbench::{MAX_STATUS_BYTES, tools::TOOL_NAMES};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, ContentBlock, JsonObject},
@@ -59,7 +59,7 @@ fn first_text_block(blocks: &[ContentBlock]) -> String {
 }
 
 #[tokio::test]
-async fn stdio_mcp_reports_only_read_only_guest_status() {
+async fn stdio_mcp_lists_guest_tools_and_no_host_tools() {
     let port = available_port().await;
     let guest = Command::new(env!("CARGO_BIN_EXE_guest-agent"))
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
@@ -86,31 +86,15 @@ async fn stdio_mcp_reports_only_read_only_guest_status() {
     let tools = client.peer().list_all_tools().await.unwrap();
     let mut names: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
     names.sort();
-    assert_eq!(
-        names,
-        [
-            "desktop_observe",
-            "desktop_status",
-            "project_create",
-            "project_status",
-            "workbench_capabilities",
-            "workbench_status"
-        ]
+    let mut expected: Vec<String> = TOOL_NAMES.iter().map(|name| name.to_string()).collect();
+    expected.sort();
+    assert_eq!(names, expected);
+    assert!(
+        !names.iter().any(|name| name.starts_with("host_")
+            || name.contains("approve")
+            || name.contains("resume")),
+        "no tool may reach the host, approve its own request, or resume after a pause"
     );
-    for forbidden in [
-        "desktop_execute",
-        "desktop_input",
-        "desktop_start",
-        "host_file_import",
-        "host_file_export",
-        "project_build",
-        "project_inspect",
-    ] {
-        assert!(
-            !names.iter().any(|name| name == forbidden),
-            "write or external-action tool {forbidden} must stay disabled"
-        );
-    }
 
     let status = client
         .peer()
@@ -136,6 +120,7 @@ async fn stdio_mcp_can_start_its_guest_over_container_loopback() {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_workbench-mcp"));
     command
         .env("WORKBENCH_GUEST_AUTOSTART", "1")
+        .env("WORKBENCH_DESKTOP_MODE", "synthetic")
         .env("WORKBENCH_GUEST_TOKEN", TOKEN)
         .env("WORKBENCH_GUEST_BIND", "127.0.0.1")
         .env("WORKBENCH_GUEST_PORT", port.to_string());
@@ -147,7 +132,7 @@ async fn stdio_mcp_can_start_its_guest_over_container_loopback() {
         .await
         .unwrap();
     assert_eq!(status.is_error, Some(false));
-    assert!(first_text_block(&status.content).contains("workbench-readonly-guest"));
+    assert!(first_text_block(&status.content).contains("isolated-workbench-guest"));
 
     client.cancel().await.unwrap();
     let shutdown_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -301,107 +286,66 @@ async fn start_mcp_with_guest() -> (
 }
 
 #[tokio::test]
-async fn stdio_mcp_exposes_phase2_read_only_tools_with_session_and_workspace_ids() {
+async fn stdio_mcp_observes_acts_and_keeps_projects_in_the_guest() {
     let (_port, _guest, client) = start_mcp_with_guest().await;
+    let call = |name: &'static str, args: Value| {
+        let peer = client.peer().clone();
+        async move {
+            peer.call_tool(CallToolRequestParams::new(name).with_arguments(json_args(args)))
+                .await
+                .unwrap()
+        }
+    };
 
-    let capabilities = client
-        .peer()
-        .call_tool(CallToolRequestParams::new("workbench_capabilities"))
-        .await
-        .unwrap();
-    assert_eq!(capabilities.is_error, Some(false));
-    let capabilities_json = parse_tool_json(&capabilities.content);
-    assert_eq!(capabilities_json["phase"], "read-only-mcp");
+    let capabilities = parse_tool_json(&call("workbench_capabilities", json!({})).await.content);
+    assert_eq!(capabilities["host_screen_access"], false);
+    assert_eq!(capabilities["host_filesystem_access"], false);
+
+    let desktop = parse_tool_json(&call("desktop_status", json!({})).await.content);
+    let session = desktop["session_id"].as_str().unwrap().to_owned();
+    assert!(session.starts_with("sess-"));
+    assert_eq!(desktop["desktop_ready"], true);
+    assert_eq!(desktop["ai_control"], "together");
+    assert_eq!(desktop["internet"], false);
+
+    let seen = call("desktop_observe", json!({ "session_id": session })).await;
+    assert_eq!(seen.is_error, Some(false));
     assert!(
-        capabilities_json["enabled"]
-            .as_array()
-            .unwrap()
+        seen.content
             .iter()
-            .any(|item| item == "desktop_observe")
+            .any(|block| matches!(block, ContentBlock::Image(_)))
     );
-    assert_eq!(
-        capabilities_json["desktop_observe_mode"],
-        "guest-display-metadata-only"
-    );
+    assert!(!first_text_block(&seen.content).contains(TOKEN));
+    let observation = parse_tool_json(&seen.content)["observation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let desktop = client
-        .peer()
-        .call_tool(CallToolRequestParams::new("desktop_status"))
-        .await
-        .unwrap();
-    assert_eq!(desktop.is_error, Some(false));
-    let desktop_json = parse_tool_json(&desktop.content);
-    let session_id = desktop_json["session_id"].as_str().unwrap().to_owned();
-    assert!(session_id.starts_with("sess-"));
-    assert_eq!(desktop_json["desktop"]["available"], true);
-    assert_eq!(desktop_json["desktop"]["host_display_access"], false);
-    assert_eq!(desktop_json["permissions"]["input"], "disabled");
-    assert_eq!(desktop_json["guest"]["host_access"], "none");
-    assert_eq!(
-        desktop_json["audit"]["approval_state"],
-        "not_required_read_only"
-    );
-    assert_eq!(desktop_json["audit"]["tool"], "desktop_status");
+    let acts = json!({ "observation_id": observation, "actions": [{ "type": "click", "x": 20, "y": 20 }] });
+    let acted = call("desktop_execute", acts.clone()).await;
+    assert_eq!(acted.is_error, Some(false));
+    let again = call("desktop_execute", acts).await;
+    assert_eq!(again.is_error, Some(true), "an observation works once");
 
-    let observe = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("desktop_observe").with_arguments(json_args(json!({
-                "session_id": session_id,
-                "max_width": 1280,
-                "max_height": 720,
-                "redact_sensitive": true
-            }))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(observe.is_error, Some(false));
-    let observe_json = parse_tool_json(&observe.content);
-    assert_eq!(observe_json["available"], true);
-    assert!(observe_json["frame"].is_null());
-    assert!(
-        observe_json["reason"]
-            .as_str()
-            .unwrap()
-            .contains("host screen capture is forbidden")
-    );
-    assert_eq!(observe_json["audit"]["result_classification"], "ok");
-    let observe_text = first_text_block(&observe.content);
-    assert!(!observe_text.contains("iVBOR"));
-    assert!(!observe_text.contains(TOKEN));
+    // The AI can ask for these. Asking never carries them out.
+    let asked = call(
+        "approval_request",
+        json!({ "kind": "internet", "reason": "Read a page" }),
+    )
+    .await;
+    let asked = parse_tool_json(&asked.content);
+    assert_eq!(asked["state"], "pending");
+    let page = call("web_read", json!({ "url": "https://example.com" })).await;
+    assert_eq!(page.is_error, Some(true));
 
-    let created = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("project_create").with_arguments(json_args(json!({
-                "session_id": session_id,
-                "project_name": "demo-site"
-            }))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(created.is_error, Some(false));
-    let created_json = parse_tool_json(&created.content);
-    let workspace_id = created_json["workspace_id"].as_str().unwrap().to_owned();
-    assert!(workspace_id.starts_with("ws-"));
-    assert_eq!(created_json["host_path_accepted"], false);
-    assert_eq!(created_json["stage"], "study");
+    // Without a desktop user there is nowhere to save, so no project is claimed.
+    let created = call("project_create", json!({ "project_name": "demo-site" })).await;
+    assert_eq!(created.is_error, Some(true));
 
-    let project = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("project_status").with_arguments(json_args(json!({
-                "session_id": session_id,
-                "workspace_id": workspace_id
-            }))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(project.is_error, Some(false));
-    let project_json = parse_tool_json(&project.content);
-    assert_eq!(project_json["project_name"], "demo-site");
-    assert_eq!(project_json["evidence_count"], 0);
-    assert_eq!(project_json["audit"]["workspace_id"], workspace_id);
+    let stopped = parse_tool_json(&call("desktop_stop", json!({})).await.content);
+    assert_eq!(stopped["ai_control"], "paused");
+    let paused = call("desktop_open", json!({ "app": "browser" })).await;
+    assert!(first_text_block(&paused.content).contains("paused"));
 
     client.cancel().await.unwrap();
 }
