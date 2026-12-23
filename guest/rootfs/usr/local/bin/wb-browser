@@ -1,3 +1,30 @@
 #!/bin/sh
-# Opens the guest browser. Its profile lives only in the guest home volume.
+# Opens the guest browser. Its profile lives in the guest home volume.
+#
+# Stop ends the guest at once, so Firefox never shuts down cleanly. After a few
+# such stops it starts on the "Open Firefox in Troubleshoot Mode?" prompt, or on
+# a session restore page that cannot restore. Before a new browser starts, clear
+# the crash count and the saved session of the last run. Sign-ins, cookies, and
+# settings stay. A browser that is already running is left alone, because the
+# new address opens in it.
+profile=""
+for dir in "$HOME"/.config/mozilla/firefox/*.default*; do
+    [ -d "$dir" ] && profile="$dir" && break
+done
+running=0
+for pid in $(pgrep -u "$(id -u)" -f 'firefox' 2>/dev/null); do
+    [ "$pid" = "$$" ] && continue
+    args=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || continue
+    case "$args" in
+        *--marionette*|*--headless*|*crashhelper*) ;;
+        *firefox*) running=1 ;;
+    esac
+done
+if [ -n "$profile" ] && [ "$running" = 0 ]; then
+    if [ -f "$profile/prefs.js" ]; then
+        sed -i '/user_pref("toolkit\.startup\.recent_crashes"/d' "$profile/prefs.js"
+    fi
+    rm -f "$profile/sessionstore.jsonlz4"; rm -rf "$profile/sessionstore-backups"
+    rm -f "$profile"/sessionCheckpoints.json
+fi
 exec firefox-esr "$@"

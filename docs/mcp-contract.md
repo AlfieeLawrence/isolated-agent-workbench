@@ -25,6 +25,8 @@ Every tool acts only in the guest. The server is `workbench-mcp` inside the gues
 | `project_build` | Write project files | Acts. Needs evidence first |
 | `project_check` | Test the output and return pictures | Acts |
 | `project_export` | Put a zip in `guest-box/exports` | Acts |
+| `privacy_status` | Which model the person says their AI client uses, where tool results go, and which guest data the person allows the AI to receive | Always allowed. Changes nothing |
+| `voice_transcribe` | Text of a WAV recording in `guest-box/voice`, made by local speech-to-text inside the guest | Acts. The recording is deleted afterwards unless `keep_audio` is true |
 
 "Acts" means the call is refused while the AI is paused or the screen is hidden, waits while the person is typing or clicking, and needs a click for each call in **Asks first** mode.
 

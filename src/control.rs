@@ -182,6 +182,15 @@ impl ControlPlane {
         }
     }
 
+    /// Forgets projects whose folder is no longer in the guest box, for example
+    /// because the person deleted it. Returns how many were forgotten.
+    pub fn forget_missing(&mut self, folders: &[String]) -> usize {
+        let before = self.projects.len();
+        self.projects
+            .retain(|_, project| folders.contains(&project.folder));
+        before - self.projects.len()
+    }
+
     pub fn project(&mut self, id: &str) -> Result<&mut Project, ControlError> {
         self.projects
             .get_mut(id)
@@ -377,6 +386,25 @@ mod tests {
         let mut other = ControlPlane::new(200);
         other.restore(hostile);
         assert!(other.summaries().is_empty());
+    }
+
+    #[test]
+    fn projects_deleted_from_the_guest_box_stop_counting() {
+        let mut plane = ControlPlane::new(100);
+        let mut folders = Vec::new();
+        for index in 0..MAX_PROJECTS {
+            let id = plane.create_project(&format!("p{index}"), 100).unwrap();
+            folders.push(plane.project(&id).unwrap().folder.clone());
+        }
+        assert!(plane.create_project("one-more", 100).is_err());
+        // The person deleted every project folder from outside.
+        assert_eq!(plane.forget_missing(&[]), MAX_PROJECTS);
+        assert!(plane.summaries().is_empty());
+        let kept = plane.create_project("kept", 100).unwrap();
+        let kept_folder = plane.project(&kept).unwrap().folder.clone();
+        assert_eq!(plane.forget_missing(&[kept_folder]), 0);
+        assert_eq!(plane.summaries().len(), 1);
+        // A folder that is still there keeps its project.
     }
 
     #[test]

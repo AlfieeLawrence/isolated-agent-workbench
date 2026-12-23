@@ -121,6 +121,31 @@ The Windows viewer built with the TLS fix started, with no new Smart App Control
 | `node tests/e2e/guest.mjs` | 115 of 115 passed |
 | `tests/ui/run.sh` | 46 passed, 0 failed on the second run. The first run failed 3 "Asks first" card checks, which passed on the rerun |
 
+## Audit fixes on 23 December 2026
+
+A code, docs, and test sweep after the gate checks, on the same Windows PC.
+
+| Finding | Fix and result |
+|---|---|
+| After several Stop/Start cycles, Firefox opened on "Open Firefox in Troubleshoot Mode?" or a "Restore Session" page, because Stop ends the guest without letting Firefox shut down | Before a new browser starts, `wb-browser` clears the crash count and the saved session of the last run. Sign-ins, cookies, and settings stay. Four Stop/Start cycles in a row each opened "Guest browser" normally, with no prompt |
+| `desktop_open` reported "opened" while the browser was stuck on such a prompt | `desktop_open` now checks the window list and returns an error when the browser is stuck on "Troubleshoot Mode", "Restore Session", or "Close Firefox". Checked with a "Close Firefox" dialog on screen: the call returned the error. Once the dialog was closed, it returned "opened" again |
+| `desktop_open` accepted private, metadata, and local addresses that `web_read` refuses | `desktop_open` now refuses them, and ports other than 80 and 443, before the browser opens anything. Pages served inside the guest on localhost stay allowed. In the running guest, 192.168.1.1, 169.254.169.254, host.docker.internal, [::1], 2130706433, 10.0.0.1, and example.com:22 were refused, and google.com and example.com opened |
+| The "Asks first" viewer page checks failed now and then (4 of 6 runs in one set) | The card answered just before stayed on screen until the next state update, so the test read the old card and could not find "Don't allow" on it. The viewer now removes a card as soon as its answer is accepted, and the test waits for the card of the new request. 6 of 6 runs passed 46 of 46 |
+| Project creation failed with "limit exceeded: at most 24 projects" while `guest-box/projects` was empty | The guest control service loads saved projects once and kept them in memory, so project folders deleted from outside still counted toward the limit until the guest restarted. Each project call now forgets projects whose folder or `project.json` is gone. Checked: with 24 projects in memory, deleting their folders from outside left 0 known projects, and a new project could be created |
+| `docs/mcp-contract.md` did not list `privacy_status` and `voice_transcribe` | Added |
+
+| Check after the fixes | Result |
+|---|---|
+| `cargo fmt --all -- --check` | Clean |
+| `cargo clippy --locked --all-targets -- -D warnings` | No warnings |
+| `cargo test --locked`, in a Linux container | 77 passed, including the new browser address and deleted project tests |
+| `node tests/e2e/guest.mjs` | 115 of 115 passed |
+| `tests/ui/run.sh`, 6 runs | 46 of 46 passed in every run |
+| Google in the guest browser, Internet on | Loaded Google's cookie consent page. `curl` through the proxy got HTTP 200, and the proxy logged www.google.com as allowed |
+| Google in the guest browser, Internet off | "Unable to find the proxy server". `curl` could not resolve the proxy. Internet was left off |
+
+Some Firefox tabs crashed during the earlier address check. They did not crash again in these runs, and no crash reports are saved in the guest profile, so the cause is still not known.
+
 ## Boundary tests
 
 | Test | Expected result |

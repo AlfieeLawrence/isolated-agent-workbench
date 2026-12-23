@@ -512,7 +512,7 @@ impl Workbench {
 
     async fn dispatch(self: &Arc<Self>, tool: &str, args: Value) -> Result<Reply, String> {
         if tool.starts_with("project_") {
-            self.restore_projects().await;
+            drop(self.restore_projects().await);
         }
         match tool {
             "workbench_status" => {
@@ -760,10 +760,14 @@ impl Workbench {
                     .await?;
                 let kind =
                     crate::modules::Module::parse(params.kind.as_deref().unwrap_or("website"))?;
+                // Hold the restore lock until the new project is saved, so a
+                // concurrent call does not take it for a deleted folder.
+                let restored = self.restore_projects().await;
                 let id =
                     lock(&self.plane).create_project(&params.project_name, current_epoch_secs())?;
                 lock(&self.plane).project(&id)?.kind = kind.name().to_owned();
                 self.save_project(&id).await?;
+                drop(restored);
                 let mut report = lock(&self.plane).describe(&id)?;
                 report["session_id"] = json!(session);
                 report["host_path_accepted"] = json!(false);
@@ -879,10 +883,14 @@ impl Workbench {
         .map(|_| ())
     }
 
-    async fn restore_projects(&self) {
+    /// Loads projects saved in the guest box, and forgets projects whose folder
+    /// was deleted from outside, so they no longer count toward the limit.
+    /// The returned guard is held while a new project is created and saved.
+    async fn restore_projects(&self) -> tokio::sync::MutexGuard<'_, bool> {
         let mut done = self.restored.lock().await;
         if *done {
-            return;
+            self.forget_deleted_projects().await;
+            return done;
         }
         let Ok(list) = self
             .helper(GuestOp::FilesList {
@@ -897,7 +905,7 @@ impl Workbench {
                 })
                 .await
                 .is_ok();
-            return;
+            return done;
         };
         for entry in list["entries"].as_array().into_iter().flatten() {
             let Some(name) = entry["name"].as_str() else {
@@ -918,6 +926,53 @@ impl Workbench {
             }
         }
         *done = true;
+        done
+    }
+
+    /// Drops known projects whose project.json is gone. If the guest box cannot
+    /// be listed, nothing is dropped.
+    async fn forget_deleted_projects(&self) {
+        let list = match self
+            .helper(GuestOp::FilesList {
+                path: "projects".to_owned(),
+            })
+            .await
+        {
+            Ok(list) => list,
+            Err(_) => {
+                // No projects folder: every project is gone, if the box itself is there.
+                if self
+                    .helper(GuestOp::FilesList {
+                        path: String::new(),
+                    })
+                    .await
+                    .is_ok()
+                {
+                    lock(&self.plane).forget_missing(&[]);
+                }
+                return;
+            }
+        };
+        let mut present = Vec::new();
+        for entry in list["entries"].as_array().into_iter().flatten() {
+            let Some(name) = entry["name"].as_str() else {
+                continue;
+            };
+            if entry["folder"] != json!(true) {
+                continue;
+            }
+            let folder = format!("projects/{name}");
+            if self
+                .helper(GuestOp::FilesRead {
+                    path: format!("{folder}/project.json"),
+                })
+                .await
+                .is_ok()
+            {
+                present.push(folder);
+            }
+        }
+        lock(&self.plane).forget_missing(&present);
     }
 
     async fn project_inspect(

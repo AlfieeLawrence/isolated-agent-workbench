@@ -468,6 +468,153 @@ pub fn spawn_detached(program: &str, args: &[&str]) -> Result<(), String> {
     quiet("setsid", &all).map_err(|_| "that program could not be started".to_owned())
 }
 
+/// Checks a browser address before the guest browser opens it, with the rules
+/// the proxy applies to web_read: only ports 80 and 443, and no private,
+/// loopback, link-local, or otherwise non-public IP address. Addresses of pages
+/// served inside the guest itself (localhost and 127.0.0.1) stay allowed,
+/// because the browser reaches those directly. Names are left to the proxy,
+/// which checks what they resolve to.
+pub fn check_browser_address(target: &str) -> Result<(), String> {
+    let (scheme, rest) = if let Some(rest) = target.strip_prefix("https://") {
+        (443, rest)
+    } else if let Some(rest) = target.strip_prefix("http://") {
+        (80, rest)
+    } else {
+        return Ok(());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if matches!(authority, "localhost" | "127.0.0.1")
+        || authority.starts_with("localhost:")
+        || authority.starts_with("127.0.0.1:")
+    {
+        return Ok(());
+    }
+    let (host, _) = crate::egress::parse_authority(authority, scheme)
+        .map_err(|reason| format!("the guest browser cannot open that address: {reason}"))?;
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    if let Some(ip) = parse_ip_literal(literal)
+        && !crate::egress::is_public(ip)
+    {
+        return Err(
+            "the guest browser cannot open that address: it is not on the public internet"
+                .to_owned(),
+        );
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "host.docker.internal"
+        || lower.ends_with(".host.docker.internal")
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower == "metadata"
+        || lower == "metadata.google.internal"
+    {
+        return Err(
+            "the guest browser cannot open that address: it is not on the public internet"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Reads an IP address written the usual way, or as a single decimal, octal, or
+/// hexadecimal number, or with short or octal/hex parts, which browsers accept.
+fn parse_ip_literal(host: &str) -> Option<std::net::IpAddr> {
+    use std::net::{IpAddr, Ipv4Addr};
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if host.contains(':') {
+        return None;
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    for part in &parts {
+        numbers.push(parse_ip_number(part)?);
+    }
+    let last = *numbers.last()?;
+    let leading = &numbers[..numbers.len() - 1];
+    if leading.iter().any(|n| *n > 255) {
+        return None;
+    }
+    let remaining = 4 - leading.len() as u32;
+    if remaining < 4 && last >= (1u64 << (8 * remaining)) {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for n in leading {
+        value = (value << 8) | n;
+    }
+    value = (value << (8 * remaining)) | last;
+    Some(IpAddr::V4(Ipv4Addr::from(value as u32)))
+}
+
+fn parse_ip_number(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let (digits, radix) =
+        if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            (hex, 16)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (&part[1..], 8)
+        } else {
+            (part, 10)
+        };
+    if digits.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(digits, radix).ok()
+}
+
+/// Window titles that mean the guest browser is stuck on a prompt.
+const BROWSER_STUCK: [&str; 3] = ["Troubleshoot Mode", "Close Firefox", "Restore Session"];
+
+fn browser_windows() -> Vec<String> {
+    Command::new("wmctrl")
+        .arg("-l")
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// After the browser is asked to open, checks that it is not stuck on a prompt
+/// or a second copy that cannot reach the running one.
+fn browser_problem() -> Option<String> {
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    loop {
+        let windows = browser_windows();
+        if let Some(line) = windows
+            .iter()
+            .find(|line| BROWSER_STUCK.iter().any(|stuck| line.contains(stuck)))
+        {
+            let title = line
+                .split_whitespace()
+                .skip(3)
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Some(format!(
+                "the guest browser did not open the page: it is stuck on \"{title}\". The person can close that prompt in the viewer, or press Stop and Start."
+            ));
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
 /// Accepts web addresses and guest box paths, and nothing that looks like an option.
 pub fn page_target(root: &Path, target: &str) -> Result<String, String> {
     if target.len() > 2000 || target.chars().any(char::is_control) {
@@ -500,7 +647,17 @@ fn open_app(root: &Path, app: &str, target: Option<&str>) -> Result<Value, Strin
             ensure_terminal()?;
             let _ = quiet("wmctrl", &["-a", "Shared terminal"]);
         }
-        "browser" => spawn_detached("wb-browser", target.as_deref().as_slice())?,
+        "browser" => {
+            if let Some(target) = target.as_deref() {
+                check_browser_address(target)?;
+            }
+            spawn_detached("wb-browser", target.as_deref().as_slice())?;
+            thread::sleep(Duration::from_millis(500));
+            if let Some(problem) = browser_problem() {
+                return Err(problem);
+            }
+            return Ok(json!({ "opened": app, "target": target }));
+        }
         "files" => spawn_detached("thunar", &[target.as_deref().unwrap_or(&default_folder)])?,
         "editor" => spawn_detached("mousepad", target.as_deref().as_slice())?,
         other => {
@@ -719,5 +876,37 @@ mod tests {
             assert!(page_target(&root, bad).is_err(), "{bad}");
         }
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn browser_addresses_off_the_public_internet_are_refused() {
+        for bad in [
+            "http://192.168.1.1/",
+            "http://10.0.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://host.docker.internal/",
+            "http://172.17.0.1/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+            "http://2130706433/",
+            "http://127.1/",
+            "http://0x7f000001/",
+            "http://0177.0.0.1/",
+            "http://0/",
+            "http://example.com:8080/",
+            "http://100.64.0.1/",
+        ] {
+            assert!(check_browser_address(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "https://example.com/",
+            "https://www.google.com",
+            "http://example.com:80/",
+            "http://localhost:3000/",
+            "http://127.0.0.1:8000/index.html",
+            "workspace/index.html",
+        ] {
+            assert!(check_browser_address(good).is_ok(), "{good}");
+        }
     }
 }

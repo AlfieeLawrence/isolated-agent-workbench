@@ -192,6 +192,12 @@ function drawAsks() {
       for (const node of row.children) node.disabled = true;
       const ok = await act("/decide", { id: item.id, digest: item.digest, approve });
       if (!ok) for (const node of row.children) node.disabled = false;
+      // Take the answered card away now, so it is not mistaken for the next request
+      // while the guest's next state update is on its way.
+      else if (card.isConnected) {
+        card.remove();
+        shownAsks = null;
+      }
     };
     row.append(button(yes, answer(true), "main"), button("Don't allow", answer(false)));
     card.append(make("h2", title), make("p", text), row);
