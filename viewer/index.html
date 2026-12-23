@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guest desktop</title>
+<link rel="stylesheet" href="/viewer.css">
+</head>
+<body>
+<header>
+  <div class="status" role="status"><i id="dot"></i><span id="state">Connecting</span></div>
+  <div class="group" role="radiogroup" aria-label="How the AI works in the guest">
+    <span class="label">AI</span>
+    <button data-mode="together" role="radio" aria-checked="false" title="The AI works in the guest alongside you">Works with me</button>
+    <button data-mode="ask_first" role="radio" aria-checked="false" title="Every action waits for your approval">Asks first</button>
+    <button data-mode="paused" role="radio" aria-checked="false" title="The AI cannot act until you change this">Paused</button>
+  </div>
+  <button id="private" class="toggle" aria-pressed="false" title="The AI cannot see or use the guest while this is on. Use it for passwords and codes.">Hide from AI</button>
+  <button id="internet" class="toggle" aria-pressed="false" title="Public websites only. Your computer and local network are always out of reach.">Internet</button>
+  <span class="space"></span>
+  <button id="copy" title="Copy the guest's clipboard to this computer">Copy out</button>
+  <button id="picture" title="Save a picture of the guest screen">Screenshot</button>
+  <button id="full" title="Full screen">Full screen</button>
+  <button id="panel-toggle" aria-expanded="true" aria-controls="panel">Panel</button>
+  <button id="stop" class="danger" title="End everything running in the guest now">Stop</button>
+</header>
+<main>
+  <section id="stage">
+    <div id="fit">
+      <canvas id="screen" width="1280" height="800" tabindex="0" aria-label="Guest desktop. Click it to send your keyboard and mouse to the guest."></canvas>
+      <div id="pointer" hidden><svg viewBox="0 0 16 20" width="16" height="20" aria-hidden="true"><path d="M1 1v15l4-4 3 7 3-1-3-7h6z"/></svg><b>AI</b></div>
+    </div>
+    <div id="asks" aria-live="polite"></div>
+    <div id="cover" hidden><h1 id="cover-title"></h1><p id="cover-text"></p><button id="start" class="main">Start the guest</button></div>
+    <div id="drop" hidden>Drop to put it in the guest-box folder</div>
+    <div id="toast" role="status" hidden></div>
+  </section>
+  <aside id="panel">
+    <nav role="tablist">
+      <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
+      <button role="tab" data-tab="files" aria-selected="false">Files</button>
+      <button role="tab" data-tab="apps" aria-selected="false">Apps</button>
+      <button role="tab" data-tab="saves" aria-selected="false">Snapshots</button>
+      <button role="tab" data-tab="privacy" aria-selected="false">Privacy</button>
+    </nav>
+    <div class="tab" id="activity">
+      <p id="client" class="quiet"></p>
+      <div id="projects"></div>
+      <h2>What the AI did</h2>
+      <ol id="events"></ol>
+      <div id="sites-wrap" hidden><h2>Sites the guest contacted</h2><ul id="sites"></ul></div>
+    </div>
+    <div class="tab" id="files" hidden>
+      <p class="quiet">This is the only folder shared with your computer: <span id="box"></span></p>
+      <div class="row"><button id="up" title="Up one folder">Up</button><span id="where">guest-box</span><button id="add">Add files</button><input id="pick" type="file" multiple hidden></div>
+      <ul id="list"></ul>
+    </div>
+    <div class="tab" id="apps" hidden>
+      <p class="quiet">Apps come from Debian and stay in the guest. Installing one restarts the guest desktop, so save your work first.</p>
+      <form class="row" id="app-form"><input id="app-name" placeholder="Package name, such as gimp" aria-label="Package name" autocomplete="off" spellcheck="false"><button>Install</button></form>
+      <h2>Installed by you</h2>
+      <ul id="app-list"></ul>
+      <h2>Suggestions</h2>
+      <ul id="app-ideas"></ul>
+    </div>
+    <div class="tab" id="saves" hidden>
+      <p class="quiet">A snapshot keeps the guest's home folder: browser sign-ins, settings, and projects. It does not include guest-box. Each step restarts the guest desktop.</p>
+      <form class="row" id="save-form"><input id="save-name" placeholder="Name, such as before-login" aria-label="Snapshot name" autocomplete="off" spellcheck="false" maxlength="40"><button>Save</button></form>
+      <ul id="save-list"></ul>
+      <h2>Start again</h2>
+      <p class="quiet">Reset erases the guest's home folder. Snapshots and guest-box are kept.</p>
+      <button id="reset" class="danger">Reset the guest</button>
+    </div>
+    <div class="tab" id="privacy" hidden>
+      <h2>Your AI client</h2>
+      <p class="quiet">Anything a tool returns goes to your AI client, and from there to its model. Say which kind of model it uses, so the disclosure is right.</p>
+      <label class="field">Model used by your AI client
+        <select id="client-provider">
+          <option value="undeclared">Not said (treat as hosted)</option>
+          <option value="local">A local model on this computer</option>
+          <option value="hosted">A hosted model</option>
+        </select>
+      </label>
+      <label class="field">Hosted provider name, optional
+        <input id="client-provider-name" maxlength="60" autocomplete="off" spellcheck="false">
+      </label>
+      <h2>What the AI may receive</h2>
+      <label class="field">Privacy mode
+        <select id="privacy-mode">
+          <option value="standard">Standard: text and pictures</option>
+          <option value="no_images">Text only: no pictures</option>
+          <option value="no_content">No content: the AI receives nothing from the guest</option>
+        </select>
+      </label>
+      <button id="privacy-save" class="main">Save privacy choices</button>
+      <p id="disclosure" class="quiet pre"></p>
+
+      <h2>Voice</h2>
+      <p class="quiet">Record up to 60 seconds with this computer's microphone. The recording is saved as <span id="voice-name">voice/note.wav</span> in guest-box and turned into text inside the guest by a local speech model. No audio is sent anywhere else. The recording is deleted after transcription unless you ask to keep it.</p>
+      <div class="row"><button id="record">Record</button><span id="record-state" class="quiet"></span></div>
+      <p id="transcript" class="pre"></p>
+      <h2>Voice files</h2>
+      <ul id="voice-list"></ul>
+      <button id="voice-delete">Delete voice files</button>
+
+      <h2>Provider calls from this viewer</h2>
+      <p class="quiet">Optional. Send a prompt you type to one local model server on this computer, or to one approved hosted provider. Off until you allow it. The key is saved on this computer, sent only to that provider, and never shown again or given to the guest or the AI.</p>
+      <label class="check"><input type="checkbox" id="provider-allowed"> Allow provider calls</label>
+      <label class="field">Provider
+        <select id="provider-kind">
+          <option value="local">Local model on this computer</option>
+          <option value="hosted">Hosted provider (https only)</option>
+        </select>
+      </label>
+      <label class="field">Address
+        <input id="provider-endpoint" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:11434/v1">
+      </label>
+      <label class="field">Model
+        <input id="provider-model" autocomplete="off" spellcheck="false" placeholder="llama3.2">
+      </label>
+      <button id="provider-save">Save provider</button>
+      <label class="field">Hosted provider key <span id="key-state" class="quiet"></span>
+        <input id="provider-key" type="password" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row"><button id="key-save">Save key</button><button id="key-delete">Delete key</button></div>
+      <label class="field">Prompt
+        <textarea id="provider-prompt" rows="3" maxlength="8000"></textarea>
+      </label>
+      <button id="provider-ask" class="main">Send prompt</button>
+      <p id="provider-answer" class="pre"></p>
+      <h2>Provider call log</h2>
+      <p class="quiet">Destination, bytes, and result only. Prompts and answers are not logged.</p>
+      <ul id="provider-log"></ul>
+      <button id="log-delete">Delete provider settings, key, and log</button>
+    </div>
+  </aside>
+</main>
+<script src="/viewer.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=Terminal shared with the AI
+Exec=wb-terminal
+Icon=utilities-terminal
+Categories=System;TerminalEmulator;
+StartupNotify=false

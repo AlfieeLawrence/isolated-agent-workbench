@@ -1,0 +1,14 @@
+favorites=workbench-browser.desktop,workbench-terminal.desktop,workbench-files.desktop,workbench-editor.desktop
+button-title=Apps
+button-icon=applications-other
+show-button-title=true
+show-button-icon=true
+menu-width=440
+menu-height=460
+confirm-session-command=false
+show-command-settings=false
+show-command-lockscreen=false
+show-command-switchuser=false
+show-command-logout=false
+show-command-menueditor=false
+show-command-profile=false

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guest browser</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; background: #1d2733; color: #e4e9ef; font: 16px/1.55 "DejaVu Sans", sans-serif; }
+  main { width: min(36rem, 86vw); }
+  h1 { font-size: 1.7rem; font-weight: 600; margin: 0 0 .6rem; }
+  p { color: #b4bfcc; margin: 0 0 1rem; }
+  a { color: #9cc2fa; }
+</style>
+</head>
+<body>
+<main>
+  <h1>This browser runs inside the guest</h1>
+  <p>It has its own profile, logins and downloads. It can't see the browser or files on your computer.</p>
+  <p>Websites load only after you switch Internet on in the viewer. Pages served inside the guest on localhost always work.</p>
+  <p><a href="file:///home/guest/box/">Open the guest box</a></p>
+</main>
+</body>
+</html>

@@ -1,0 +1,46 @@
+{
+  "policies": {
+    "AppUpdateURL": "https://localhost.invalid",
+    "DisableAppUpdate": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisablePocket": true,
+    "DisableFeedbackCommands": true,
+    "DisableDefaultBrowserAgent": true,
+    "DontCheckDefaultBrowser": true,
+    "NoDefaultBookmarks": true,
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "DisplayBookmarksToolbar": "never",
+    "DownloadDirectory": "/home/guest/box/downloads",
+    "PromptForDownloadLocation": false,
+    "Homepage": {
+      "URL": "file:///usr/share/workbench/start.html",
+      "StartPage": "homepage"
+    },
+    "NewTabPage": false,
+    "FirefoxHome": {
+      "Search": true,
+      "TopSites": false,
+      "SponsoredTopSites": false,
+      "Highlights": false,
+      "Pocket": false,
+      "SponsoredPocket": false,
+      "Snippets": false
+    },
+    "UserMessaging": {
+      "WhatsNew": false,
+      "ExtensionRecommendations": false,
+      "FeatureRecommendations": false,
+      "UrlbarInterventions": false,
+      "SkipOnboarding": true,
+      "MoreFromMozilla": false
+    },
+    "Proxy": {
+      "Mode": "manual",
+      "HTTPProxy": "egress:3128",
+      "UseHTTPProxyForAllProtocols": true,
+      "Passthrough": "localhost, 127.0.0.1"
+    }
+  }
+}
